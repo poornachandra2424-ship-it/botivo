@@ -1,16 +1,63 @@
-# React + Vite
+# Botivo - GST Billing Software
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Botivo is a comprehensive GST billing and invoicing software built for modern businesses. It is a cross-platform application available for Windows, macOS, Android, and iOS, providing a seamless billing experience across all your devices.
 
-Currently, two official plugins are available:
+## Features
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Cross-Platform**: Run on Desktop (Electron) and Mobile (Capacitor for Android/iOS).
+- **GST Compliance**: Easily generate GST-compliant invoices.
+- **Excel Export**: Export your data to Excel using `exceljs`.
+- **QR Code Integration**: Generate and scan QR codes for quick data entry and payments.
+- **Modern UI**: Built with React and Vite for blazing fast performance and a responsive user interface.
 
-## React Compiler
+## Getting Started
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+### Prerequisites
 
-## Expanding the ESLint configuration
+- Node.js (v18 or higher)
+- npm, yarn, or pnpm
+- Java SDK & Android Studio (for Android build)
+- Xcode (for iOS build - macOS only)
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+### Installation
+
+1. Clone the repository and install dependencies:
+   ```bash
+   npm install
+   ```
+
+2. Start the development server (Web):
+   ```bash
+   npm run dev
+   ```
+
+3. Start the application in Desktop (Electron) mode:
+   ```bash
+   npm run start
+   ```
+
+## Build Instructions
+
+- **Desktop (Windows/macOS)**: 
+  ```bash
+  npm run build:desktop
+  ```
+  *Output will be available in the `release/` directory.*
+
+- **Android**:
+  ```bash
+  npm run build:android
+  npx cap open android
+  ```
+
+- **iOS**:
+  ```bash
+  npm run build:ios
+  npx cap open ios
+  ```
+
+## Documentation
+
+- [Product Specification](PRODUCT.md) - Overview of Botivo's features, audience, and roadmap.
+- [Error Handling Guide](ERROR_HANDLING.md) - Learn how Botivo handles and logs errors.
+- [Troubleshooting](TROUBLESHOOTING.md) - Common issues and how to resolve them.
