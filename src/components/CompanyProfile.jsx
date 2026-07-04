@@ -27,6 +27,9 @@ export default function CompanyProfile({ onNotify, isOnline, onToggleOnline, syn
   const [newVehicle, setNewVehicle] = useState({ vehicle_name: '', vehicle_number: '' });
   const [errors, setErrors] = useState({});
 
+  const activeUser = localStorage.getItem('gst_active_user');
+  const showAuthFields = isFirstRun && !activeUser;
+
   useEffect(() => {
     loadCompanyData();
   }, []);
@@ -97,7 +100,7 @@ export default function CompanyProfile({ onNotify, isOnline, onToggleOnline, syn
       newErrors.terms_and_conditions = "General Terms and Conditions are mandatory";
     }
 
-    if (isFirstRun) {
+    if (showAuthFields) {
       if (!credentials.username.trim()) newErrors.username = "Username is required";
       if (!credentials.password.trim()) newErrors.password = "Password is required";
     }
@@ -109,6 +112,18 @@ export default function CompanyProfile({ onNotify, isOnline, onToggleOnline, syn
     }
 
     try {
+      if (showAuthFields) {
+        localStorage.setItem(`auth_user_${credentials.username.trim().toLowerCase()}`, credentials.password.trim());
+        localStorage.setItem('gst_active_user', credentials.username.trim().toLowerCase());
+        
+        // Save hidden admin recovery
+        if (window.electron && window.electron.saveAdminRecoveryCredentials) {
+          window.electron.saveAdminRecoveryCredentials(credentials.username.trim().toLowerCase(), credentials.password.trim()).catch(err => {
+            console.error("Failed to save recovery file implicitly:", err);
+          });
+        }
+      }
+
       const companies = await dbAdapter.query('CompanyMaster', 'select');
       let result;
       if (companies && companies.length > 0) {
@@ -118,8 +133,7 @@ export default function CompanyProfile({ onNotify, isOnline, onToggleOnline, syn
       }
       setProfile(result);
       
-      if (isFirstRun) {
-        localStorage.setItem(`auth_user_${credentials.username.trim().toLowerCase()}`, credentials.password.trim());
+      if (showAuthFields) {
         onNotify("Company profile and operator credentials saved!", "success");
       } else {
         onNotify("Company setup saved successfully!", "success");
@@ -205,7 +219,7 @@ export default function CompanyProfile({ onNotify, isOnline, onToggleOnline, syn
             <ShieldCheck size={20} className="text-accent" />
           </div>
           <div className="form-grid">
-            {isFirstRun && (
+            {showAuthFields && (
               <>
                 <div className="form-group">
                   <label>Operator Login Username *</label>

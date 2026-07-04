@@ -7,7 +7,10 @@ function generateUUID() {
   });
 }
 
-const LOCAL_PREFIX = 'gst_db_';
+function getPrefix() {
+  const activeUser = localStorage.getItem('gst_active_user') || 'default_user';
+  return `gst_db_${activeUser}_`;
+}
 
 const seedData = {
   CompanyMaster: [],
@@ -21,19 +24,20 @@ const seedData = {
 };
 
 function checkAndSeedDatabase() {
-  const seeded = localStorage.getItem('gst_db_seeded_v4');
+  const prefix = getPrefix();
+  const seeded = localStorage.getItem(prefix + 'seeded_v4');
   if (seeded === 'true') return;
   
   Object.keys(seedData).forEach(table => {
-    localStorage.setItem(LOCAL_PREFIX + table, JSON.stringify(seedData[table]));
+    localStorage.setItem(prefix + table, JSON.stringify(seedData[table]));
   });
-  localStorage.setItem('gst_db_seeded_v4', 'true');
+  localStorage.setItem(prefix + 'seeded_v4', 'true');
 }
 
 function getLocalTable(table) {
   checkAndSeedDatabase();
   try {
-    const data = localStorage.getItem(LOCAL_PREFIX + table);
+    const data = localStorage.getItem(getPrefix() + table);
     return JSON.parse(data || '[]');
   } catch (err) {
     console.error(`Error reading local storage table ${table}:`, err);
@@ -43,7 +47,7 @@ function getLocalTable(table) {
 
 function writeLocalTable(table, data) {
   try {
-    localStorage.setItem(LOCAL_PREFIX + table, JSON.stringify(data));
+    localStorage.setItem(getPrefix() + table, JSON.stringify(data));
     return true;
   } catch (err) {
     console.error(`Error writing local storage table ${table}:`, err);
@@ -130,7 +134,8 @@ export const dbAdapter = {
   async query(table, action, data = null) {
     if (this.isElectron) {
       try {
-        return await window.electron.dbQuery(table, action, data);
+        const username = localStorage.getItem('gst_active_user') || 'default_user';
+        return await window.electron.dbQuery(table, action, data, username);
       } catch (err) {
         console.warn("Electron query failed, falling back to LocalStorage:", err);
         return browserDbQuery(table, action, data);
@@ -148,7 +153,8 @@ export const dbAdapter = {
   async savePDF(htmlContent, companyName, invoiceNumber, invoiceDate) {
     if (this.isElectron) {
       try {
-        return await window.electron.saveInvoicePDF(htmlContent, companyName, invoiceNumber, invoiceDate);
+        const username = localStorage.getItem('gst_active_user') || 'default_user';
+        return await window.electron.saveInvoicePDF(htmlContent, companyName, invoiceNumber, invoiceDate, username);
       } catch (err) {
         console.error("Electron PDF save failed:", err);
         return null;

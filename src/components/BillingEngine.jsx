@@ -48,13 +48,7 @@ function convertNumberToWords(amount) {
     result += getHundreds(rem);
   }
 
-  const paise = Math.round((amount - num) * 100);
-  let paiseStr = "";
-  if (paise > 0) {
-    paiseStr = " and " + helper(paise) + " Paise";
-  }
-
-  return ("Rupees " + result.trim() + paiseStr + " Only").replace(/\s+/g, ' ');
+  return ("Rupees " + result.trim() + " Only").replace(/\s+/g, ' ');
 }
 
 export default function BillingEngine({ onNotify }) {
@@ -95,6 +89,9 @@ export default function BillingEngine({ onNotify }) {
   // State checks for rendering UI locks
   const [isCascadingActive, setIsCascadingActive] = useState(false);
   const [upiQRDataUrl, setUpiQRDataUrl] = useState('');
+  
+  // Tax mode override ('SPLIT', 'IGST')
+  const [taxSplitMode, setTaxSplitMode] = useState('SPLIT');
 
   // Perform Calculations
   const calculateTotals = () => {
@@ -108,7 +105,7 @@ export default function BillingEngine({ onNotify }) {
     const companyState = (company && company.gstin) ? company.gstin.substring(0, 2) : '';
     const customerState = (activeCustomer && activeCustomer.customer_gstin) ? activeCustomer.customer_gstin.substring(0, 2) : '';
     
-    const isIntraState = companyState && customerState && (companyState === customerState);
+    let isIntraState = taxSplitMode === 'SPLIT';
 
     lineItems.forEach(item => {
       taxableTotal += item.taxable_value;
@@ -137,7 +134,8 @@ export default function BillingEngine({ onNotify }) {
     const activeCustomer = customers.find(c => c.id === selectedCustomerId);
     const companyState = (company && company.gstin) ? company.gstin.substring(0, 2) : '';
     const customerState = (activeCustomer && activeCustomer.customer_gstin) ? activeCustomer.customer_gstin.substring(0, 2) : '';
-    const isIntraState = companyState && customerState && (companyState === customerState);
+    
+    let isIntraState = taxSplitMode === 'SPLIT';
 
     lineItems.forEach(item => {
       const hsn = item.hsn_code_snapshot || 'N/A';
@@ -555,8 +553,8 @@ export default function BillingEngine({ onNotify }) {
           </div>
         </div>
 
-        <div style={{marginTop: '20px'}}>
-          <div className="form-group">
+        <div style={{marginTop: '20px', display: 'flex', gap: '20px'}}>
+          <div className="form-group" style={{flex: 2}}>
             <label>Customer Account Selection *</label>
             <select value={selectedCustomerId} onChange={handleCustomerChange}>
               <option value="">-- Choose Registered Customer --</option>
@@ -564,6 +562,41 @@ export default function BillingEngine({ onNotify }) {
                 <option key={c.id} value={c.id}>{c.legal_name} ({c.customer_gstin})</option>
               ))}
             </select>
+          </div>
+          <div className="form-group" style={{flex: 1}}>
+            <label>Tax Calculation Mode</label>
+            <div style={{ display: 'flex', gap: '0', borderRadius: '6px', overflow: 'hidden', border: '1px solid var(--border-color)', height: '42px' }}>
+              <button 
+                type="button"
+                style={{
+                  flex: 1, 
+                  background: taxSplitMode === 'SPLIT' ? 'var(--accent)' : 'var(--bg-tertiary)',
+                  color: taxSplitMode === 'SPLIT' ? '#fff' : 'var(--text-primary)',
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontWeight: '600',
+                  transition: 'all 0.2s'
+                }}
+                onClick={() => setTaxSplitMode('SPLIT')}
+              >
+                CGST & SGST
+              </button>
+              <button 
+                type="button"
+                style={{
+                  flex: 1, 
+                  background: taxSplitMode === 'IGST' ? 'var(--accent)' : 'var(--bg-tertiary)',
+                  color: taxSplitMode === 'IGST' ? '#fff' : 'var(--text-primary)',
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontWeight: '600',
+                  transition: 'all 0.2s'
+                }}
+                onClick={() => setTaxSplitMode('IGST')}
+              >
+                IGST
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1010,11 +1043,11 @@ export default function BillingEngine({ onNotify }) {
             justifyContent: 'space-between',
             alignItems: 'center'
           }}>
-            <div>
+            <div style={{flex: 1}}>
               <span>Amount Chargeable (in words):</span>
               <strong style={{marginLeft: '6px', textTransform: 'capitalize'}}>{convertNumberToWords(totals.grand_total)}</strong>
             </div>
-            <div style={{fontStyle: 'italic', fontWeight: 'bold'}}>E & O.E</div>
+            <div style={{fontStyle: 'italic', fontWeight: 'bold', whiteSpace: 'nowrap', marginLeft: '16px'}}>E & O.E</div>
           </div>
 
           {/* HSN Tax breakdown Block */}
@@ -1179,7 +1212,7 @@ export default function BillingEngine({ onNotify }) {
             color: '#555',
             fontStyle: 'italic'
           }}>
-            This is a computer generated invoice and does not require a physical signature.
+            This is a computer generated invoice
           </div>
         </div>
       )}

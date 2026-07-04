@@ -615,6 +615,21 @@ tbody tr:hover {
   color: #1e293b !important;
 }
 
+.invoice-preview-container table {
+  border-collapse: collapse !important;
+  width: 100% !important;
+}
+
+.invoice-preview-container th,
+.invoice-preview-container td {
+  border: 1px solid #1e293b !important;
+}
+
+.invoice-preview-container th {
+  background-color: #ffffff !important;
+  font-weight: bold !important;
+}
+
 .invoice-watermark {
   position: absolute;
   top: 50%;

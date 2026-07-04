@@ -5,6 +5,7 @@ import ProductCatalog from './components/ProductCatalog';
 import CustomerManagement from './components/CustomerManagement';
 import BillingEngine from './components/BillingEngine';
 import SyncManager from './components/SyncManager';
+import StatementOfInvoices from './components/StatementOfInvoices';
 import logoImg from './assets/logo.jpg';
 import { 
   LayoutDashboard, 
@@ -22,7 +23,8 @@ import {
   Play,
   Sun,
   Moon,
-  ArrowRight
+  ArrowRight,
+  FileSpreadsheet
 } from 'lucide-react';
 
 export default function App() {
@@ -35,6 +37,7 @@ export default function App() {
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
   const [authForm, setAuthForm] = useState({ username: '', password: '' });
   const [authError, setAuthError] = useState('');
+  const [rememberMe, setRememberMe] = useState(false);
 
   // Onboarding & First-run states
   const [isFirstRun, setIsFirstRun] = useState(false);
@@ -70,9 +73,15 @@ export default function App() {
 
     const timer = setTimeout(() => {
       setShowSplash(false);
-      const isAccepted = localStorage.getItem('botivo_terms_accepted') === 'true';
-      if (!isAccepted) {
+      const isInitialized = localStorage.getItem('botivo_app_initialized') === 'true';
+      if (!isInitialized) {
         setShowTerms(true);
+      } else {
+        const remembered = localStorage.getItem('gst_remember_me') === 'true';
+        if (!remembered) {
+          localStorage.setItem('gst_session_active', 'false');
+          setIsLoggedIn(false);
+        }
       }
     }, 2500);
 
@@ -90,18 +99,7 @@ export default function App() {
     }
   };
 
-  // Auto guide user during onboarding (only runs on initialization to set starting tab)
-  useEffect(() => {
-    if (isFirstRun) {
-      if (stats.companies === 0) {
-        setActiveTab('company');
-      } else if (stats.products === 0) {
-        setActiveTab('products');
-      } else if (stats.customers === 0) {
-        setActiveTab('customers');
-      }
-    }
-  }, [isFirstRun]);
+  // Removed redundant isFirstRun useEffect as loadStats handles routing
 
   const loadStats = async () => {
     try {
@@ -133,23 +131,33 @@ export default function App() {
 
       if (isSetupIncomplete) {
         setIsFirstRun(true);
-        setIsLoggedIn(true); // Bypass normal login for onboarding setup
+        if (compCount === 0) setActiveTab('company');
+        else if (prodCount === 0) setActiveTab('products');
+        else if (custCount === 0) setActiveTab('customers');
       } else {
-        setIsFirstRun(prev => {
-          if (prev) {
-            // Keep onboarding active! The user will click "Complete Onboarding Setup" to finish manually.
-            return true;
-          }
-          // Normal startup or subsequent reload
-          const session = localStorage.getItem('gst_session_active');
-          setIsLoggedIn(session === 'true');
-          return false;
-        });
+        setIsFirstRun(false);
       }
+      
+      const session = localStorage.getItem('gst_session_active');
+      const isInit = localStorage.getItem('botivo_app_initialized') === 'true';
+      if (isInit) {
+        setIsLoggedIn(session === 'true');
+      } else {
+        setIsLoggedIn(false);
+      }
+      
       setInitialLoading(false);
+      return {
+        companies: compCount,
+        products: prodCount,
+        customers: custCount,
+        invoices: invCount,
+        pending: pendingCount
+      };
     } catch (err) {
       console.error("Error loading dashboard metrics:", err);
       setInitialLoading(false);
+      return { companies: 0, products: 0, customers: 0, invoices: 0, pending: 0 };
     }
   };
 
@@ -233,7 +241,7 @@ export default function App() {
   };
 
   // Auth Handling
-  const handleAuthSubmit = (e) => {
+  const handleAuthSubmit = async (e) => {
     e.preventDefault();
     setAuthError('');
     if (!authForm.username.trim() || !authForm.password.trim()) {
@@ -246,30 +254,61 @@ export default function App() {
       if (storedUser && storedUser === authForm.password) {
         setIsLoggedIn(true);
         localStorage.setItem('gst_session_active', 'true');
+        localStorage.setItem('gst_active_user', authForm.username.trim().toLowerCase());
+        if (rememberMe) localStorage.setItem('gst_remember_me', 'true');
+        else localStorage.removeItem('gst_remember_me');
         notify("Welcome back! Login verified.", "success");
-        loadStats();
+        
+        // Wait for loadStats to finish to determine if setup is complete
+        await loadStats();
+        // If setup is complete, loadStats will set isFirstRun to false, but we explicitly route to dashboard here
+        // If setup is incomplete, loadStats already routes them to the correct setup tab
+        const compCount = (await dbAdapter.query('CompanyMaster', 'select')).length;
+        const prodCount = (await dbAdapter.query('ProductCatalog', 'select')).length;
+        const custCount = (await dbAdapter.query('CustomerMaster', 'select')).length;
+        if (compCount > 0 && prodCount > 0 && custCount > 0) {
+          setActiveTab('dashboard');
+        }
       } else {
-        // Fallback demo account check
+        // Fallback for demo admin
         if (authForm.username === 'admin' && authForm.password === 'admin') {
           setIsLoggedIn(true);
           localStorage.setItem('gst_session_active', 'true');
+          localStorage.setItem('gst_active_user', 'admin');
+          if (rememberMe) localStorage.setItem('gst_remember_me', 'true');
+          else localStorage.removeItem('gst_remember_me');
           notify("Welcome back! Demo login verified.", "success");
-          loadStats();
+          
+          await loadStats();
+          const compCount = (await dbAdapter.query('CompanyMaster', 'select')).length;
+          const prodCount = (await dbAdapter.query('ProductCatalog', 'select')).length;
+          const custCount = (await dbAdapter.query('CustomerMaster', 'select')).length;
+          if (compCount > 0 && prodCount > 0 && custCount > 0) {
+            setActiveTab('dashboard');
+          }
         } else {
-          setAuthError("Invalid username or password credentials");
+          notify("Invalid operator username or password.", "error");
         }
       }
     } else {
-      localStorage.setItem(`auth_user_${authForm.username.trim().toLowerCase()}`, authForm.password);
-      setAuthMode('login');
-      setAuthForm({ username: '', password: '' });
-      notify("User account created successfully! Please login.", "success");
+      // Should not be reachable as we removed the register form
+      notify("Use the Company Setup page to register.", "info");
     }
+  };
+
+  const handleStartRegistration = () => {
+    // Clear any existing session to ensure a completely fresh start
+    localStorage.removeItem('gst_active_user');
+    localStorage.setItem('gst_session_active', 'true');
+    setIsLoggedIn(true);
+    setIsFirstRun(true);
+    setActiveTab('company');
   };
 
   const handleLogout = () => {
     setIsLoggedIn(false);
     localStorage.setItem('gst_session_active', 'false');
+    localStorage.removeItem('gst_active_user');
     notify("Logged out of billing terminal session.", "info");
   };
 
@@ -361,9 +400,10 @@ export default function App() {
   // 2. Terms and Conditions Screen Overlay
   if (showTerms) {
     const handleAcceptTerms = () => {
-      localStorage.setItem('botivo_terms_accepted', 'true');
+      localStorage.setItem('botivo_app_initialized', 'true');
       setShowTerms(false);
-      notify("Terms accepted. Welcome to Botivo!", "success");
+      setAuthMode('login');
+      notify("Terms accepted. Please log in or register a new company.", "success");
     };
 
     return (
@@ -531,74 +571,68 @@ export default function App() {
             <span style={{fontSize: '0.8rem', color: 'var(--text-secondary)'}}>Cross-Platform Native Terminal</span>
           </div>
 
-          <form onSubmit={handleAuthSubmit} style={{display: 'flex', flexDirection: 'column', gap: '16px'}}>
+          <div style={{display: 'flex', borderBottom: '1px solid var(--border-color)', marginBottom: '24px'}}>
+            <button 
+              className={`btn ${authMode === 'login' ? 'btn-primary' : 'btn-secondary'}`}
+              style={{flex: 1, borderRadius: '8px 8px 0 0', padding: '12px', borderBottom: 'none', background: 'var(--bg-tertiary)', color: 'var(--text-primary)'}}
+            >
+              Operator Login
+            </button>
+          </div>
+          
+          <form onSubmit={handleAuthSubmit}>
             <div className="form-group">
               <label>Username</label>
-              <div style={{position: 'relative'}}>
-                <input 
-                  type="text" 
-                  value={authForm.username}
-                  onChange={(e) => setAuthForm(prev => ({ ...prev, username: e.target.value }))}
-                  placeholder="admin"
-                  style={{width: '100%', paddingLeft: '40px'}}
-                />
-                <User size={16} className="text-muted" style={{position: 'absolute', left: '14px', top: '13px'}} />
-              </div>
+              <input 
+                type="text" 
+                value={authForm.username}
+                onChange={(e) => setAuthForm(prev => ({...prev, username: e.target.value}))}
+                placeholder="Enter operator username"
+                required
+              />
             </div>
-
             <div className="form-group">
               <label>Password</label>
-              <div style={{position: 'relative'}}>
-                <input 
-                  type="password" 
-                  value={authForm.password}
-                  onChange={(e) => setAuthForm(prev => ({ ...prev, password: e.target.value }))}
-                  placeholder="••••••••"
-                  style={{width: '100%', paddingLeft: '40px'}}
-                />
-                <Lock size={16} className="text-muted" style={{position: 'absolute', left: '14px', top: '13px'}} />
-              </div>
+              <input 
+                type="password" 
+                value={authForm.password}
+                onChange={(e) => setAuthForm(prev => ({...prev, password: e.target.value}))}
+                placeholder="Enter operator password"
+                required
+              />
             </div>
 
-            {authError && (
-              <div style={{
-                color: 'var(--danger)', 
-                background: 'var(--danger-glow)', 
-                padding: '10px', 
-                borderRadius: '6px', 
-                fontSize: '0.8rem',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px'
-              }}>
-                <ShieldAlert size={14} />
-                <span>{authError}</span>
-              </div>
-            )}
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              marginBottom: '20px',
+              cursor: 'pointer',
+              userSelect: 'none'
+            }} onClick={() => setRememberMe(!rememberMe)}>
+              <input 
+                type="checkbox" 
+                checked={rememberMe}
+                onChange={() => {}}
+                style={{ cursor: 'pointer', accentColor: 'var(--accent)' }}
+              />
+              <span style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>Remember my session</span>
+            </div>
 
-            <button type="submit" className="btn btn-primary" style={{width: '100%', padding: '12px', fontWeight: '700'}}>
-              {authMode === 'login' ? 'Access Software Terminal' : 'Register Operator Account'}
+            <button type="submit" className="btn btn-primary" style={{width: '100%', padding: '12px', fontWeight: 'bold'}}>
+              Secure Login
             </button>
           </form>
-
-          <div style={{display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '20px'}}>
-            <div style={{textAlign: 'center', fontSize: '0.8rem'}}>
-              {authMode === 'login' ? (
-                <span style={{color: 'var(--text-secondary)'}}>
-                  New operator setup?{' '}
-                  <span className="text-accent" style={{cursor: 'pointer', fontWeight: '600'}} onClick={() => setAuthMode('register')}>
-                    Register here
-                  </span>
-                </span>
-              ) : (
-                <span style={{color: 'var(--text-secondary)'}}>
-                  Already registered?{' '}
-                  <span className="text-accent" style={{cursor: 'pointer', fontWeight: '600'}} onClick={() => setAuthMode('login')}>
-                    Login here
-                  </span>
-                </span>
-              )}
-            </div>
+          <div style={{ marginTop: '24px', textAlign: 'center', borderTop: '1px solid var(--border-color)', paddingTop: '20px' }}>
+            <p style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', marginBottom: '12px' }}>Don't have an account?</p>
+            <button 
+              type="button" 
+              onClick={handleStartRegistration}
+              className="btn btn-secondary" 
+              style={{width: '100%', padding: '10px'}}
+            >
+              Register New Company
+            </button>
           </div>
         </div>
       </div>
@@ -690,6 +724,15 @@ export default function App() {
           >
             <FileText size={18} />
             <span>Billing Engine</span>
+          </div>
+
+          <div 
+            className={`menu-item ${activeTab === 'statement' ? 'active' : ''} ${isFirstRun ? 'locked' : ''}`}
+            onClick={() => handleTabSelect('statement')}
+            style={isFirstRun ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+          >
+            <FileSpreadsheet size={18} />
+            <span>Statement of Invoices</span>
           </div>
 
         </nav>
@@ -836,6 +879,7 @@ export default function App() {
             {activeTab === 'products' && 'Product Inventory Catalog'}
             {activeTab === 'customers' && 'Nested Customers Directory'}
             {activeTab === 'billing' && 'Voucher Billing Engine'}
+            {activeTab === 'statement' && 'Statement of Invoices'}
             {activeTab === 'sync' && 'Synchronization Center'}
           </h2>
 
@@ -988,6 +1032,10 @@ export default function App() {
 
           {activeTab === 'billing' && (
             <BillingEngine onNotify={notify} />
+          )}
+
+          {activeTab === 'statement' && (
+            <StatementOfInvoices onNotify={notify} />
           )}
 
         </main>
