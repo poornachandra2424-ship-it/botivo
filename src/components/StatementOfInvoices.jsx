@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { dbAdapter } from '../db/dbAdapter';
-import { Download, Calendar, Filter } from 'lucide-react';
+import { Download, Calendar, Filter, FolderOpen } from 'lucide-react';
 
 export default function StatementOfInvoices({ onNotify }) {
   const [dateRangeType, setDateRangeType] = useState('last_month');
@@ -8,6 +8,7 @@ export default function StatementOfInvoices({ onNotify }) {
   const [customEnd, setCustomEnd] = useState('');
   const [invoices, setInvoices] = useState([]);
   const [customers, setCustomers] = useState([]);
+  const [selectedCustomer, setSelectedCustomer] = useState('all');
 
   useEffect(() => {
     loadRecentInvoices();
@@ -62,7 +63,8 @@ export default function StatementOfInvoices({ onNotify }) {
 
     try {
       onNotify(`Generating statement from ${start} to ${end}...`, 'info');
-      await window.electron.generateCustomStatement(start, end);
+      const username = localStorage.getItem('gst_active_user') || 'default_user';
+      await window.electron.generateCustomStatement(start, end, selectedCustomer === 'all' ? null : selectedCustomer, username);
       onNotify('Statement generated and saved successfully!', 'success');
     } catch (err) {
       console.error(err);
@@ -70,13 +72,48 @@ export default function StatementOfInvoices({ onNotify }) {
     }
   };
 
+  const handleOpenFolder = async () => {
+    try {
+      onNotify('Opening invoices folder in File Explorer...', 'info');
+      await dbAdapter.openInvoicesFolder();
+    } catch (err) {
+      console.error(err);
+      onNotify('Failed to open invoices directory.', 'error');
+    }
+  };
+
   return (
     <div>
       <div className="form-section">
-        <h3 style={{display: 'flex', alignItems: 'center', gap: '8px', borderBottom: '1px solid var(--border-color)', paddingBottom: '12px', marginBottom: '16px'}}>
-          <Filter size={18} /> Statement Configuration
-        </h3>
+        <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '12px', marginBottom: '16px'}}>
+          <h3 style={{display: 'flex', alignItems: 'center', gap: '8px', margin: 0}}>
+            <Filter size={18} /> Statement Configuration
+          </h3>
+          <button 
+            type="button"
+            className="btn btn-secondary" 
+            onClick={handleOpenFolder} 
+            style={{display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.85rem', padding: '7px 14px'}}
+            title="Open folder containing saved invoice PDFs and Excel statements"
+          >
+            <FolderOpen size={16} /> Open Invoices Folder
+          </button>
+        </div>
         <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px'}}>
+          <div className="form-group">
+            <label>Select Customer</label>
+            <select 
+              className="form-control" 
+              value={selectedCustomer} 
+              onChange={(e) => setSelectedCustomer(e.target.value)}
+            >
+              <option value="all">All Customers</option>
+              {customers.map(c => (
+                <option key={c.id} value={c.id}>{c.legal_name}</option>
+              ))}
+            </select>
+          </div>
+          
           <div className="form-group">
             <label>Select Duration Range</label>
             <select 

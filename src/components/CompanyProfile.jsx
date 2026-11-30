@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { dbAdapter } from '../db/dbAdapter';
+import { supabaseAuthRegister } from '../db/supabaseClient';
 import { Upload, Truck, Trash2, ShieldCheck, CreditCard } from 'lucide-react';
-import SyncManager from './SyncManager';
 
-export default function CompanyProfile({ onNotify, isOnline, onToggleOnline, syncLogs, onRunSync, onSave, isFirstRun }) {
-  const [settingsTab, setSettingsTab] = useState('profile'); // 'profile' | 'sync'
+export default function CompanyProfile({ onNotify, onSave, isFirstRun }) {
   const [profile, setProfile] = useState({
     id: '',
     company_name: '',
@@ -112,13 +111,27 @@ export default function CompanyProfile({ onNotify, isOnline, onToggleOnline, syn
     }
 
     try {
+      let currentProfileId = profile.id;
+      if (!currentProfileId) {
+        currentProfileId = dbAdapter.generateId();
+        setProfile(prev => ({ ...prev, id: currentProfileId }));
+      }
+      const profileToSave = { ...profile, id: currentProfileId };
+
       if (showAuthFields) {
-        localStorage.setItem(`auth_user_${credentials.username.trim().toLowerCase()}`, credentials.password.trim());
-        localStorage.setItem('gst_active_user', credentials.username.trim().toLowerCase());
+        const cleanUser = credentials.username.trim().toLowerCase();
+        const cleanPass = credentials.password.trim();
+        localStorage.setItem(`auth_user_${cleanUser}`, cleanPass);
+        localStorage.setItem('gst_active_user', cleanUser);
         
+        // Save to Supabase Cloud Auth permanently
+        supabaseAuthRegister(cleanUser, cleanPass).catch(err => {
+          console.warn("Supabase register cloud sync error:", err);
+        });
+
         // Save hidden admin recovery
         if (window.electron && window.electron.saveAdminRecoveryCredentials) {
-          window.electron.saveAdminRecoveryCredentials(credentials.username.trim().toLowerCase(), credentials.password.trim()).catch(err => {
+          window.electron.saveAdminRecoveryCredentials(cleanUser, cleanPass).catch(err => {
             console.error("Failed to save recovery file implicitly:", err);
           });
         }
@@ -127,11 +140,31 @@ export default function CompanyProfile({ onNotify, isOnline, onToggleOnline, syn
       const companies = await dbAdapter.query('CompanyMaster', 'select');
       let result;
       if (companies && companies.length > 0) {
-        result = await dbAdapter.query('CompanyMaster', 'update', profile);
+        result = await dbAdapter.query('CompanyMaster', 'update', profileToSave);
       } else {
-        result = await dbAdapter.query('CompanyMaster', 'insert', profile);
+        result = await dbAdapter.query('CompanyMaster', 'insert', profileToSave);
       }
       setProfile(result);
+      
+      // Auto-save vehicle if details are entered but "Add Vehicle" wasn't clicked
+      if (newVehicle.vehicle_name.trim() && newVehicle.vehicle_number.trim()) {
+        const duplicate = vehicles.some(v => v.vehicle_number.toUpperCase() === newVehicle.vehicle_number.trim().toUpperCase());
+        if (!duplicate) {
+          try {
+            const savedVehicle = await dbAdapter.query('VehicleDirectory', 'insert', {
+              id: dbAdapter.generateId(),
+              company_id: currentProfileId,
+              vehicle_name: newVehicle.vehicle_name.trim(),
+              vehicle_number: newVehicle.vehicle_number.trim().toUpperCase()
+            });
+            setVehicles(prev => [...prev, savedVehicle]);
+            setNewVehicle({ vehicle_name: '', vehicle_number: '' });
+          } catch (e) {
+            console.error("Failed to auto-save vehicle", e);
+          }
+        }
+      }
+
       
       if (showAuthFields) {
         onNotify("Company profile and operator credentials saved!", "success");
@@ -191,27 +224,7 @@ export default function CompanyProfile({ onNotify, isOnline, onToggleOnline, syn
 
   return (
     <div className="profile-container">
-      {/* Settings Sub Tabs */}
-      <div style={{display: 'flex', borderBottom: '1px solid var(--border-color)', marginBottom: '24px', gap: '8px'}}>
-        <button 
-          className={`btn ${settingsTab === 'profile' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setSettingsTab('profile')}
-          style={{borderRadius: '8px 8px 0 0', padding: '10px 20px', borderBottom: 'none'}}
-        >
-          Corporate & Fleet Setup
-        </button>
-        <button 
-          className={`btn ${settingsTab === 'sync' ? 'btn-primary' : 'btn-secondary'}`}
-          onClick={() => setSettingsTab('sync')}
-          style={{borderRadius: '8px 8px 0 0', padding: '10px 20px', borderBottom: 'none'}}
-        >
-          Cloud Sync Manager
-        </button>
-      </div>
-
-      {settingsTab === 'profile' ? (
-        <>
-          <form onSubmit={handleSaveProfile}>
+      <form onSubmit={handleSaveProfile}>
         {/* Company info */}
         <div className="form-section">
           <div className="form-section-title">
@@ -516,16 +529,6 @@ export default function CompanyProfile({ onNotify, isOnline, onToggleOnline, syn
           </table>
         </div>
       </div>
-      </>
-      ) : (
-        <SyncManager 
-          isOnline={isOnline} 
-          onToggleOnline={onToggleOnline}
-          syncLogs={syncLogs}
-          onRunSync={onRunSync}
-          onNotify={onNotify}
-        />
-      )}
     </div>
   );
 }

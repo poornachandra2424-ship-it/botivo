@@ -18,7 +18,7 @@ function createWindow() {
       nodeIntegration: false
     },
     title: "Botivo",
-    icon: path.join(__dirname, 'icon.jpg'),
+    icon: path.join(__dirname, 'icon.ico'),
     backgroundColor: '#0f172a',
     show: false
   });
@@ -72,6 +72,106 @@ function getTablePath(table, username) {
   return path.join(getDbDir(username), `${table}.json`);
 }
 
+const defaultRawMaterials = [
+  { id: 'raw_msand', material_name: 'M-Sand (Manufactured Sand)', unit: 'Ton', default_gst_rate: '5', description: 'Crushed fine aggregate for concrete blocks' },
+  { id: 'raw_dust', material_name: 'Stone Dust', unit: 'Ton', default_gst_rate: '5', description: 'Fine quarry stone dust filler' },
+  { id: 'raw_6mm', material_name: '6mm Aggregate (Jelly)', unit: 'Ton', default_gst_rate: '5', description: 'Coarse aggregate 6mm down for block mix' },
+  { id: 'raw_cement', material_name: 'Cement (OPC / PPC)', unit: 'Bags', default_gst_rate: '28', description: 'Standard 50kg cement bags' },
+  { id: 'raw_chem', material_name: 'Chemicals / Admixtures', unit: 'Litre', default_gst_rate: '18', description: 'Hardener and block strength accelerator' }
+];
+
+const defaultVendors = [
+  {
+    id: 'ven_rajeshwari',
+    vendor_name: 'Rajeshwari Infracon Pvt Ltd',
+    vendor_type: 'Crusher / Quarry',
+    contact_person: 'Manager',
+    contact_number: '9845012345',
+    address: 'Crusher Zone, Nelamangala',
+    vendor_gstin: '29ABCDE1234F1Z5',
+    default_tax_mode: 'WITH_GST'
+  },
+  {
+    id: 'ven_manjunatha',
+    vendor_name: 'Manjunatha Crusher',
+    vendor_type: 'Crusher / Quarry',
+    contact_person: 'Proprietor',
+    contact_number: '9980123456',
+    address: 'Survey 18, Quarry Road, Magadi',
+    vendor_gstin: '',
+    default_tax_mode: 'NO_GST'
+  },
+  {
+    id: 'ven_ultratech',
+    vendor_name: 'UltraTech Cement Ltd (Authorized Dealer)',
+    vendor_type: 'Cement Manufacturer / Dealer',
+    contact_person: 'Sales Depot',
+    contact_number: '080-28390000',
+    address: 'Industrial Area, Peenya',
+    vendor_gstin: '29AAACU0386M1Z8',
+    default_tax_mode: 'WITH_GST'
+  },
+  {
+    id: 'ven_maha',
+    vendor_name: 'Maha Cement Depot',
+    vendor_type: 'Cement Manufacturer / Dealer',
+    contact_person: 'Depot Incharge',
+    contact_number: '9448011223',
+    address: 'Goods Shed Road, Yeshwanthpur',
+    vendor_gstin: '29AABCM5678Q1Z1',
+    default_tax_mode: 'WITH_GST'
+  }
+];
+
+const defaultVendorRates = [
+  {
+    id: 'rate_raj_msand',
+    vendor_id: 'ven_rajeshwari',
+    material_id: 'raw_msand',
+    rate_per_unit: 750,
+    tax_mode: 'WITH_GST',
+    gst_rate: '5'
+  },
+  {
+    id: 'rate_raj_6mm',
+    vendor_id: 'ven_rajeshwari',
+    material_id: 'raw_6mm',
+    rate_per_unit: 720,
+    tax_mode: 'WITH_GST',
+    gst_rate: '5'
+  },
+  {
+    id: 'rate_manj_msand',
+    vendor_id: 'ven_manjunatha',
+    material_id: 'raw_msand',
+    rate_per_unit: 750,
+    tax_mode: 'NO_GST',
+    gst_rate: '0'
+  },
+  {
+    id: 'rate_ultra_cement',
+    vendor_id: 'ven_ultratech',
+    material_id: 'raw_cement',
+    rate_per_unit: 285,
+    tax_mode: 'WITH_GST',
+    gst_rate: '18'
+  },
+  {
+    id: 'rate_maha_cement',
+    vendor_id: 'ven_maha',
+    material_id: 'raw_cement',
+    rate_per_unit: 300,
+    tax_mode: 'WITH_GST',
+    gst_rate: '18'
+  }
+];
+
+const defaultProductionMoulds = [
+  { id: 'mould_4in', block_name: '4-Inch Solid Block', blocks_per_punch: 8, unit: 'Blocks', notes: 'Standard 4" block mould (8 per stroke)' },
+  { id: 'mould_6in', block_name: '6-Inch Solid Block', blocks_per_punch: 5, unit: 'Blocks', notes: 'Standard 6" block mould (5 per stroke)' },
+  { id: 'mould_8in', block_name: '8-Inch Solid Block', blocks_per_punch: 4, unit: 'Blocks', notes: 'Standard 8" block mould (4 per stroke)' }
+];
+
 const seedData = {
   CompanyMaster: [],
   VehicleDirectory: [],
@@ -80,17 +180,34 @@ const seedData = {
   DeliveryProfiles: [],
   CustomerCustomRates: [],
   InvoiceHeader: [],
-  InvoiceItems: []
+  InvoiceItems: [],
+  RawMaterials: defaultRawMaterials,
+  VendorMaster: defaultVendors,
+  VendorMaterialRates: defaultVendorRates,
+  PurchaseVouchers: [],
+  Expenses: [],
+  ExpensePresets: [],
+  ExpenseAssets: [],
+  ExpenseCategories: [],
+  Workers: [],
+  WorkerRoles: [],
+  WorkerAdvances: [],
+  LabourSettlements: [],
+  ProductionMoulds: defaultProductionMoulds,
+  DailyProduction: [],
+  StockTransfers: []
 };
 
 function checkAndSeedElectron(username) {
   const dir = getDbDir(username);
-  const marker = path.join(dir, '.seeded_v4');
+  const marker = path.join(dir, '.seeded_v7');
   if (fs.existsSync(marker)) return;
   
   Object.keys(seedData).forEach(table => {
     const filePath = getTablePath(table, username);
-    fs.writeFileSync(filePath, JSON.stringify(seedData[table], null, 2), 'utf8');
+    if (!fs.existsSync(filePath)) {
+      fs.writeFileSync(filePath, JSON.stringify(seedData[table], null, 2), 'utf8');
+    }
   });
   
   fs.writeFileSync(marker, 'seeded', 'utf8');
@@ -100,11 +217,36 @@ function readTable(table, username) {
   checkAndSeedElectron(username);
   const filePath = getTablePath(table, username);
   if (!fs.existsSync(filePath)) {
+    if (table === 'RawMaterials') {
+      writeTable('RawMaterials', defaultRawMaterials, username);
+      return defaultRawMaterials;
+    }
+    if (table === 'VendorMaster') {
+      writeTable('VendorMaster', defaultVendors, username);
+      return defaultVendors;
+    }
+    if (table === 'VendorMaterialRates') {
+      writeTable('VendorMaterialRates', defaultVendorRates, username);
+      return defaultVendorRates;
+    }
     return [];
   }
   try {
     const data = fs.readFileSync(filePath, 'utf8');
-    return JSON.parse(data || '[]');
+    const parsed = JSON.parse(data || '[]');
+    if (table === 'RawMaterials' && (!parsed || parsed.length === 0)) {
+      writeTable('RawMaterials', defaultRawMaterials, username);
+      return defaultRawMaterials;
+    }
+    if (table === 'VendorMaster' && (!parsed || parsed.length === 0)) {
+      writeTable('VendorMaster', defaultVendors, username);
+      return defaultVendors;
+    }
+    if (table === 'VendorMaterialRates' && (!parsed || parsed.length === 0)) {
+      writeTable('VendorMaterialRates', defaultVendorRates, username);
+      return defaultVendorRates;
+    }
+    return parsed;
   } catch (err) {
     console.error(`Error reading database table '${table}':`, err);
     return [];
@@ -214,13 +356,26 @@ ipcMain.handle('print-window', async () => {
 });
 
 function getBaseDir(username) {
-  const defaultBase = 'C:\\Projectz\\gst-billing-software\\invoices';
+  // Save in user's Documents/Botivo_Invoices so files persist safely across app updates and rebuilds
+  const docsBase = path.join(app.getPath('documents'), 'Botivo_Invoices');
+  if (!fs.existsSync(docsBase)) {
+    fs.mkdirSync(docsBase, { recursive: true });
+  }
+
   const companies = readTable('CompanyMaster', username);
   if (companies.length > 0 && companies[0].company_name) {
     const safeOperator = companies[0].company_name.replace(/[^a-zA-Z0-9\s-_]/g, '').trim().replace(/\s+/g, '_');
-    return path.join(defaultBase, safeOperator);
+    const opDir = path.join(docsBase, safeOperator);
+    if (!fs.existsSync(opDir)) {
+      fs.mkdirSync(opDir, { recursive: true });
+    }
+    return opDir;
   }
-  return path.join(defaultBase, 'Default_Operator');
+  const defDir = path.join(docsBase, 'Default_Operator');
+  if (!fs.existsSync(defDir)) {
+    fs.mkdirSync(defDir, { recursive: true });
+  }
+  return defDir;
 }
 
 // Helper to format date YYYY-MM-DD to DD-MM-YYYY
@@ -615,7 +770,7 @@ async function rebuildMonthlyExcel(baseDir, invoiceDateStr, username) {
 }
 
 // IPC Handler to save invoice as structured PDF in Desktop/Invoices folder
-ipcMain.handle('save-invoice-pdf', async (event, { htmlContent, companyName, invoiceNumber, invoiceDate, username }) => {
+ipcMain.handle('save-invoice-pdf', async (event, { htmlContent, companyName, invoiceNumber, invoiceDate, username, isLandscape, openPdf = false }) => {
   const pdfWindow = new BrowserWindow({
     show: false,
     webPreferences: {
@@ -629,6 +784,7 @@ ipcMain.handle('save-invoice-pdf', async (event, { htmlContent, companyName, inv
   const pdfBuffer = await pdfWindow.webContents.printToPDF({
     margins: { top: 0, bottom: 0, left: 0, right: 0 },
     pageSize: 'A4',
+    landscape: !!isLandscape,
     printBackground: true
   });
 
@@ -649,11 +805,13 @@ ipcMain.handle('save-invoice-pdf', async (event, { htmlContent, companyName, inv
 
   fs.writeFileSync(filePath, pdfBuffer);
 
-  // Auto-open PDF
-  const { shell } = require('electron');
-  shell.openPath(filePath).catch(err => {
-    console.error("Failed to automatically open invoice PDF file:", err);
-  });
+  // Auto-open PDF only if requested
+  if (openPdf) {
+    const { shell } = require('electron');
+    shell.openPath(filePath).catch(err => {
+      console.error("Failed to automatically open invoice PDF file:", err);
+    });
+  }
 
   // Re-generate Excel sheets since new database updates have been written
   try {
@@ -676,12 +834,19 @@ ipcMain.handle('save-invoice-pdf', async (event, { htmlContent, companyName, inv
 });
 
 // IPC Handler to generate custom date range statement
-ipcMain.handle('generate-custom-statement', async (event, { startDate, endDate, username }) => {
+ipcMain.handle('generate-custom-statement', async (event, { startDate, endDate, customerId, username }) => {
   const allHeaders = readTable('InvoiceHeader', username);
-  const filteredHeaders = allHeaders.filter(h => {
+  const endDateTime = new Date(`${endDate}T23:59:59.999Z`);
+  const startDateTime = new Date(startDate);
+  
+  let filteredHeaders = allHeaders.filter(h => {
     const d = new Date(h.invoice_date);
-    return d >= new Date(startDate) && d <= new Date(endDate);
+    return d >= startDateTime && d <= endDateTime;
   });
+  
+  if (customerId) {
+    filteredHeaders = filteredHeaders.filter(h => h.customer_id === customerId);
+  }
   filteredHeaders.sort((a, b) => new Date(a.invoice_date) - new Date(b.invoice_date));
 
   const allItems = readTable('InvoiceItems', username);
@@ -705,7 +870,7 @@ ipcMain.handle('generate-custom-statement', async (event, { startDate, endDate, 
 
   const headerLabels = [
     'SL NO.', 'DATE', 'INV/NO.', 'Name of The Party', 'Perticulars', 
-    'QTY', 'RATE', 'BASIC', 'GST 9%', 'CGST 9%', 'IGST 18%', 'Total', 
+    'QTY', 'RATE', 'BASIC', 'SGST 9%', 'CGST 9%', 'IGST 18%', 'Total', 
     'PARTY GST NO.', 'PAYMENT DETAILS'
   ];
   worksheet.getRow(4).values = headerLabels;
@@ -761,7 +926,7 @@ ipcMain.handle('generate-custom-statement', async (event, { startDate, endDate, 
 
     const sgstVal = h.sgst_total > 0 ? h.sgst_total : '';
     const cgstVal = h.cgst_total > 0 ? h.cgst_total : '';
-    const igstVal = h.igst_total > 0 ? h.igst_total : '';
+    const igstVal = h.igst_total > 0 ? h.igst_total : ((h.sgst_total > 0 || h.cgst_total > 0) ? (h.sgst_total + h.cgst_total) : '');
 
     for (let i = 0; i < N; i++) {
       const item = invItems[i];
@@ -848,7 +1013,16 @@ ipcMain.handle('generate-custom-statement', async (event, { startDate, endDate, 
   }
 
   const baseDir = getBaseDir(username);
-  const targetDir = path.join(baseDir, 'Statements');
+  let targetDir = path.join(baseDir, 'Statements');
+  
+  if (customerId) {
+    const targetCustomer = customers.find(c => c.id === customerId);
+    if (targetCustomer) {
+      const safeCustomerName = targetCustomer.legal_name.replace(/[^a-zA-Z0-9\s-_]/g, '').trim().replace(/\s+/g, '_');
+      targetDir = path.join(baseDir, safeCustomerName, 'Statements');
+    }
+  }
+
   if (!fs.existsSync(targetDir)) {
     fs.mkdirSync(targetDir, { recursive: true });
   }
@@ -862,6 +1036,19 @@ ipcMain.handle('generate-custom-statement', async (event, { startDate, endDate, 
   });
 
   return xlsxPath;
+});
+
+// IPC Handler to open invoices directory in system file explorer
+ipcMain.handle('open-invoices-folder', async (event, { username }) => {
+  try {
+    const targetDir = getBaseDir(username);
+    const { shell } = require('electron');
+    await shell.openPath(targetDir);
+    return { success: true, path: targetDir };
+  } catch (err) {
+    console.error("Failed to open invoices directory:", err);
+    return { success: false, error: err.message };
+  }
 });
 
 // Save Admin Recovery Credentials as a hidden file

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { dbAdapter } from '../db/dbAdapter';
-import { Plus, Folder, MapPin, FileText, Settings, ChevronRight, ChevronDown, Save, Trash2, X, AlertCircle } from 'lucide-react';
+import { Plus, Folder, MapPin, FileText, Settings, ChevronRight, ChevronDown, Save, Trash2, X, AlertCircle, ArrowLeft, Users } from 'lucide-react';
 
 export default function CustomerManagement({ onNotify, onSave }) {
   const [customers, setCustomers] = useState([]);
@@ -12,7 +12,9 @@ export default function CustomerManagement({ onNotify, onSave }) {
   const [customerFormData, setCustomerFormData] = useState({
     legal_name: '',
     primary_billing_address: '',
-    customer_gstin: ''
+    customer_gstin: '',
+    phone: '',
+    default_credit_days: '0'
   });
 
   const [isProfileFormOpen, setIsProfileFormOpen] = useState(false);
@@ -97,11 +99,13 @@ export default function CustomerManagement({ onNotify, onSave }) {
         id: dbAdapter.generateId(),
         legal_name: customerFormData.legal_name.trim(),
         primary_billing_address: customerFormData.primary_billing_address.trim(),
-        customer_gstin: gstinValue || 'URP'
+        customer_gstin: gstinValue || 'URP',
+        phone: customerFormData.phone?.trim() || null,
+        default_credit_days: parseInt(customerFormData.default_credit_days || 0, 10)
       });
       setCustomers(prev => [...prev, saved]);
       setIsCustomerFormOpen(false);
-      setCustomerFormData({ legal_name: '', primary_billing_address: '', customer_gstin: '' });
+      setCustomerFormData({ legal_name: '', primary_billing_address: '', customer_gstin: '', phone: '', default_credit_days: '0' });
       onNotify("Customer Master account created!", "success");
       if (onSave) onSave();
     } catch (err) {
@@ -298,11 +302,14 @@ export default function CustomerManagement({ onNotify, onSave }) {
   };
 
   return (
-    <div style={{display: 'flex', gap: '32px', minHeight: '60vh'}}>
+    <div className="customer-manager-container">
       {/* Customers List Sidebar Panel */}
-      <div style={{width: '350px', borderRight: '1px solid var(--border-color)', paddingRight: '32px', flexShrink: 0}}>
+      <div className={`customer-list-panel ${selectedCustomer ? 'has-selected' : ''}`}>
         <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px'}}>
-          <h3 style={{fontWeight: '600', fontSize: '1.05rem'}}>Customers Index</h3>
+          <h3 style={{fontWeight: '600', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '8px'}}>
+            <Users size={18} className="text-accent" />
+            Customers Index
+          </h3>
           <button className="btn btn-secondary" onClick={() => setIsCustomerFormOpen(true)} style={{padding: '6px 12px'}}>
             <Plus size={16} /> Add
           </button>
@@ -325,18 +332,89 @@ export default function CustomerManagement({ onNotify, onSave }) {
                   onChange={(e) => setCustomerFormData(prev => ({...prev, legal_name: e.target.value}))}
                   placeholder="e.g. Reliance Projects Ltd"
                   style={{fontSize: '0.85rem', padding: '6px 10px'}}
+                  required
                 />
               </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <div className="form-group">
+                  <label>Phone / Mobile</label>
+                  <input 
+                    type="text" 
+                    value={customerFormData.phone}
+                    onChange={(e) => setCustomerFormData(prev => ({...prev, phone: e.target.value}))}
+                    placeholder="e.g. 9845012345"
+                    style={{fontSize: '0.85rem', padding: '6px 10px'}}
+                  />
+                </div>
+                <div className="form-group">
+                  <label>Customer GSTIN</label>
+                  <input 
+                    type="text" 
+                    value={customerFormData.customer_gstin}
+                    onChange={(e) => setCustomerFormData(prev => ({...prev, customer_gstin: e.target.value}))}
+                    placeholder="e.g. 29AAAAA0000A1Z5"
+                    style={{fontSize: '0.85rem', padding: '6px 10px', textTransform: 'uppercase'}}
+                  />
+                </div>
+              </div>
+
+              {/* Fixed Credit Terms Window */}
               <div className="form-group">
-                <label>Customer GSTIN (Optional)</label>
-                <input 
-                  type="text" 
-                  value={customerFormData.customer_gstin}
-                  onChange={(e) => setCustomerFormData(prev => ({...prev, customer_gstin: e.target.value}))}
-                  placeholder="e.g. 29AAAAA0000A1Z5"
-                  style={{fontSize: '0.85rem', padding: '6px 10px', textTransform: 'uppercase'}}
-                />
+                <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', marginBottom: '6px' }}>
+                  Fixed Credit Terms *
+                </label>
+                <div style={{ display: 'flex', gap: '4px', marginBottom: '6px', flexWrap: 'wrap' }}>
+                  {[
+                    { label: 'Cash (0d)', value: '0', isCash: true },
+                    { label: '15d', value: '15' },
+                    { label: '30d', value: '30' },
+                    { label: '40d', value: '40' },
+                    { label: '45d', value: '45' },
+                    { label: '60d', value: '60' },
+                  ].map(opt => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setCustomerFormData(prev => ({ ...prev, default_credit_days: opt.value }))}
+                      style={{
+                        flex: '1 1 calc(33.333% - 4px)',
+                        padding: '4px 0',
+                        fontSize: '0.72rem',
+                        fontWeight: '700',
+                        borderRadius: '4px',
+                        border: customerFormData.default_credit_days === opt.value
+                          ? (opt.isCash ? '2px solid #16a34a' : '2px solid var(--accent)')
+                          : '1px solid var(--border-color)',
+                        background: customerFormData.default_credit_days === opt.value
+                          ? (opt.isCash ? '#dcfce7' : 'rgba(99, 102, 241, 0.15)')
+                          : 'var(--bg-tertiary)',
+                        color: customerFormData.default_credit_days === opt.value
+                          ? (opt.isCash ? '#15803d' : 'var(--accent)')
+                          : 'var(--text-secondary)',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {customerFormData.default_credit_days === opt.value ? '✓ ' : ''}{opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="Custom days"
+                    value={customerFormData.default_credit_days}
+                    onChange={(e) => setCustomerFormData(prev => ({ ...prev, default_credit_days: e.target.value }))}
+                    style={{ width: '80px', padding: '4px 8px', fontSize: '0.8rem', textAlign: 'center' }}
+                  />
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                    {customerFormData.default_credit_days === '0' || !customerFormData.default_credit_days 
+                      ? '🟢 Cash / Counter (0 days)' 
+                      : `🟡 ${customerFormData.default_credit_days} days credit`}
+                  </span>
+                </div>
               </div>
+
               <div className="form-group">
                 <label>Primary Billing Address *</label>
                 <textarea 
@@ -345,9 +423,10 @@ export default function CustomerManagement({ onNotify, onSave }) {
                   placeholder="Billing HQ Address details..."
                   rows="2"
                   style={{fontSize: '0.85rem', padding: '6px 10px'}}
+                  required
                 />
               </div>
-              <button type="submit" className="btn btn-primary" style={{padding: '8px'}}>
+              <button type="submit" className="btn btn-primary" style={{padding: '8px', fontWeight: '700'}}>
                 Save Customer
               </button>
             </form>
@@ -378,9 +457,21 @@ export default function CustomerManagement({ onNotify, onSave }) {
                   <span style={{fontWeight: '600', fontSize: '0.9rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>
                     {c.legal_name}
                   </span>
-                  <span style={{fontSize: '0.75rem', opacity: 0.8}}>
-                    GSTIN: {c.customer_gstin}
-                  </span>
+                  <div style={{fontSize: '0.74rem', opacity: 0.85, display: 'flex', gap: '6px', alignItems: 'center'}}>
+                    <span>GSTIN: {c.customer_gstin}</span>
+                    {c.default_credit_days !== undefined && c.default_credit_days !== null && (
+                      <span style={{
+                        fontSize: '0.68rem',
+                        fontWeight: '700',
+                        padding: '1px 6px',
+                        borderRadius: '10px',
+                        background: c.default_credit_days === 0 ? '#dcfce7' : '#fef3c7',
+                        color: c.default_credit_days === 0 ? '#15803d' : '#b45309'
+                      }}>
+                        {c.default_credit_days === 0 ? 'Cash' : `${c.default_credit_days}d`}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <button 
                   className="btn" 
@@ -400,20 +491,32 @@ export default function CustomerManagement({ onNotify, onSave }) {
       </div>
 
       {/* Selected Customer Nested Hub Configs Panel */}
-      <div style={{flexGrow: 1, minWidth: 0}}>
+      <div className={`customer-details-panel ${!selectedCustomer ? 'no-selected' : ''}`}>
         {selectedCustomer ? (
           <div>
+            {/* Mobile Back Button to Return to Customers List */}
+            <div className="mobile-customer-back-row" style={{ marginBottom: '14px' }}>
+              <button 
+                type="button" 
+                className="btn btn-secondary mobile-back-btn" 
+                onClick={() => setSelectedCustomer(null)}
+                style={{ padding: '8px 14px', width: '100%', justifyContent: 'flex-start' }}
+              >
+                <ArrowLeft size={16} /> Back to Customers Index
+              </button>
+            </div>
+
             <div style={{
               background: 'var(--bg-secondary)', 
               border: '1px solid var(--border-color)', 
               borderRadius: '12px',
-              padding: '24px',
-              marginBottom: '32px'
+              padding: '18px',
+              marginBottom: '24px'
             }}>
               <h2 style={{fontSize: '1.25rem', fontWeight: '700', marginBottom: '8px', color: 'var(--text-primary)'}}>
                 {selectedCustomer.legal_name}
               </h2>
-              <div style={{display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '16px', fontSize: '0.88rem'}}>
+              <div className="form-grid-2col" style={{fontSize: '0.88rem'}}>
                 <div>
                   <span style={{color: 'var(--text-secondary)', display: 'block'}}>GSTIN</span>
                   <strong>{selectedCustomer.customer_gstin}</strong>
@@ -598,7 +701,7 @@ export default function CustomerManagement({ onNotify, onSave }) {
                           ) : (
                             /* READ MODE DISPLAY */
                             <div style={{display: 'flex', flexDirection: 'column', gap: '16px', width: '100%'}}>
-                              <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', background: 'var(--bg-secondary)', padding: '16px', borderRadius: '8px', border: '1px solid var(--border-color)'}}>
+                              <div className="form-grid-2col" style={{background: 'var(--bg-secondary)', padding: '16px', borderRadius: '8px', border: '1px solid var(--border-color)'}}>
                                 <div>
                                   <label style={{color: 'var(--text-muted)', fontSize: '0.75rem'}}>Delivery Address</label>
                                   <p style={{fontSize: '0.85rem', fontWeight: '500'}}>{p.delivery_address}</p>

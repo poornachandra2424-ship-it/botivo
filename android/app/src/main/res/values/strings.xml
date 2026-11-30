@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">GST Billing System</string>
-    <string name="title_activity_main">GST Billing System</string>
-    <string name="package_name">com.gst.billing</string>
-    <string name="custom_url_scheme">com.gst.billing</string>
+    <string name="app_name">Botivo</string>
+    <string name="title_activity_main">Botivo</string>
+    <string name="package_name">com.botivo.billing</string>
+    <string name="custom_url_scheme">com.botivo.billing</string>
 </resources>

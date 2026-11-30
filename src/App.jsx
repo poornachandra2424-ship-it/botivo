@@ -1,11 +1,21 @@
 import React, { useState, useEffect } from 'react';
-import { dbAdapter } from './db/dbAdapter';
+import { dbAdapter, syncLocalToCloud } from './db/dbAdapter';
+import { 
+  supabaseAuthLogin, 
+  supabaseAuthRegister, 
+  supabaseDownloadAllUserData 
+} from './db/supabaseClient';
 import CompanyProfile from './components/CompanyProfile';
 import ProductCatalog from './components/ProductCatalog';
 import CustomerManagement from './components/CustomerManagement';
 import BillingEngine from './components/BillingEngine';
-import SyncManager from './components/SyncManager';
+
 import StatementOfInvoices from './components/StatementOfInvoices';
+import PurchaseManagement from './components/PurchaseManagement';
+import ProductionManagement from './components/ProductionManagement';
+import ExpenditureManagement from './components/ExpenditureManagement';
+import LabourPaymentManagement from './components/LabourPaymentManagement';
+import BusinessDashboard from './components/BusinessDashboard';
 import logoImg from './assets/logo.jpg';
 import { 
   LayoutDashboard, 
@@ -16,19 +26,26 @@ import {
   RefreshCw, 
   LogOut, 
   LogIn, 
-  Lock,
-  User,
-  ShieldAlert,
-  HelpCircle,
-  Play,
-  Sun,
-  Moon,
-  ArrowRight,
-  FileSpreadsheet
+  Lock, 
+  User, 
+  ShieldAlert, 
+  HelpCircle, 
+  Play, 
+  Sun, 
+  Moon, 
+  ArrowRight, 
+  FileSpreadsheet, 
+  Truck,
+  Wallet,
+  Coins,
+  Hammer,
+  Menu,
+  X
 } from 'lucide-react';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
   const [syncLogs, setSyncLogs] = useState([]);
   
@@ -54,8 +71,7 @@ export default function App() {
     companies: 0,
     products: 0,
     customers: 0,
-    invoices: 0,
-    pending: 0
+    invoices: 0
   });
 
   const [notification, setNotification] = useState(null);
@@ -107,24 +123,17 @@ export default function App() {
       const prodCount = (await dbAdapter.query('ProductCatalog', 'select')).length;
       const custCount = (await dbAdapter.query('CustomerMaster', 'select')).length;
       const invCount = (await dbAdapter.query('InvoiceHeader', 'select')).length;
+      let purchCount = 0;
+      try { purchCount = (await dbAdapter.query('PurchaseVouchers', 'select')).length; } catch (e) {}
 
-      // Pending sync count calculation
-      const tables = [
-        'CompanyMaster', 'VehicleDirectory', 'ProductCatalog', 'CustomerMaster', 
-        'DeliveryProfiles', 'CustomerCustomRates', 'InvoiceHeader', 'InvoiceItems'
-      ];
-      let pendingCount = 0;
-      for (const t of tables) {
-        const rows = await dbAdapter.query(t, 'select');
-        pendingCount += rows.filter(r => r.sync_status === 'PENDING').length;
-      }
+      
 
       setStats({
         companies: compCount,
         products: prodCount,
         customers: custCount,
         invoices: invCount,
-        pending: pendingCount
+        purchases: purchCount
       });
 
       const isSetupIncomplete = compCount === 0 || prodCount === 0 || custCount === 0;
@@ -152,12 +161,12 @@ export default function App() {
         products: prodCount,
         customers: custCount,
         invoices: invCount,
-        pending: pendingCount
+        purchases: purchCount
       };
     } catch (err) {
       console.error("Error loading dashboard metrics:", err);
       setInitialLoading(false);
-      return { companies: 0, products: 0, customers: 0, invoices: 0, pending: 0 };
+      return { companies: 0, products: 0, customers: 0, invoices: 0 };
     }
   };
 
@@ -250,19 +259,71 @@ export default function App() {
     }
 
     if (authMode === 'login') {
-      const storedUser = localStorage.getItem(`auth_user_${authForm.username.trim().toLowerCase()}`);
-      if (storedUser && storedUser === authForm.password) {
+      const u = authForm.username.trim().toLowerCase();
+      const p = authForm.password.trim();
+
+      // 1. Check Supabase Cloud Auth
+      let isValid = false;
+      let finalUser = u;
+
+      try {
+        const cloudAuth = await supabaseAuthLogin(u, p);
+        if (cloudAuth.success) {
+          isValid = true;
+          finalUser = cloudAuth.username;
+        }
+      } catch (err) {
+        console.warn("Cloud auth check warning:", err);
+      }
+
+      // 2. Fallback to Local Auth or Demo Accounts
+      if (!isValid) {
+        const storedUser = localStorage.getItem(`auth_user_${u}`);
+        if (storedUser && storedUser === p) {
+          isValid = true;
+          supabaseAuthRegister(u, p).catch(() => {});
+        } else {
+          const isUserA = (u === 'user a' || u === 'usera') && (p === 'User@123' || p === 'user@123' || p === 'user a');
+          const isPoorna = (u === 'poorna123' || u === 'poorna') && (p === 'Poorna@123' || p === 'poorna@123');
+          const isAdmin = u === 'admin' && p === 'admin';
+          if (isAdmin || isUserA || isPoorna) {
+            isValid = true;
+            finalUser = isUserA ? 'user a' : isPoorna ? 'poorna123' : 'admin';
+            supabaseAuthRegister(finalUser, p).catch(() => {});
+          }
+        }
+      }
+
+      if (isValid) {
         setIsLoggedIn(true);
+        localStorage.setItem(`auth_user_${finalUser}`, p);
         localStorage.setItem('gst_session_active', 'true');
-        localStorage.setItem('gst_active_user', authForm.username.trim().toLowerCase());
+        localStorage.setItem('gst_active_user', finalUser);
         if (rememberMe) localStorage.setItem('gst_remember_me', 'true');
         else localStorage.removeItem('gst_remember_me');
-        notify("Welcome back! Login verified.", "success");
-        
+        notify(`Welcome back, ${authForm.username}! Login verified.`, "success");
+
+        // 3. Download cloud records for this user from Supabase
+        try {
+          const cloudData = await supabaseDownloadAllUserData(finalUser);
+          if (cloudData && Object.keys(cloudData).length > 0) {
+            const prefix = `gst_db_${finalUser}_`;
+            Object.keys(cloudData).forEach(tbl => {
+              if (Array.isArray(cloudData[tbl])) {
+                localStorage.setItem(prefix + tbl, JSON.stringify(cloudData[tbl]));
+              }
+            });
+            localStorage.setItem(prefix + 'seeded_v7', 'true');
+          }
+        } catch (syncErr) {
+          console.warn("Cloud download warning:", syncErr);
+        }
+
+        // 4. Sync any existing local records to cloud in background
+        syncLocalToCloud(finalUser).catch(() => {});
+
         // Wait for loadStats to finish to determine if setup is complete
         await loadStats();
-        // If setup is complete, loadStats will set isFirstRun to false, but we explicitly route to dashboard here
-        // If setup is incomplete, loadStats already routes them to the correct setup tab
         const compCount = (await dbAdapter.query('CompanyMaster', 'select')).length;
         const prodCount = (await dbAdapter.query('ProductCatalog', 'select')).length;
         const custCount = (await dbAdapter.query('CustomerMaster', 'select')).length;
@@ -270,29 +331,11 @@ export default function App() {
           setActiveTab('dashboard');
         }
       } else {
-        // Fallback for demo admin
-        if (authForm.username === 'admin' && authForm.password === 'admin') {
-          setIsLoggedIn(true);
-          localStorage.setItem('gst_session_active', 'true');
-          localStorage.setItem('gst_active_user', 'admin');
-          if (rememberMe) localStorage.setItem('gst_remember_me', 'true');
-          else localStorage.removeItem('gst_remember_me');
-          notify("Welcome back! Demo login verified.", "success");
-          
-          await loadStats();
-          const compCount = (await dbAdapter.query('CompanyMaster', 'select')).length;
-          const prodCount = (await dbAdapter.query('ProductCatalog', 'select')).length;
-          const custCount = (await dbAdapter.query('CustomerMaster', 'select')).length;
-          if (compCount > 0 && prodCount > 0 && custCount > 0) {
-            setActiveTab('dashboard');
-          }
-        } else {
-          notify("Invalid operator username or password.", "error");
-        }
+        setAuthError("Invalid operator username or password.");
       }
     } else {
       // Should not be reachable as we removed the register form
-      notify("Use the Company Setup page to register.", "info");
+      setAuthError("Use the Company Setup page to register.");
     }
   };
 
@@ -319,6 +362,7 @@ export default function App() {
       return;
     }
     setActiveTab(tab);
+    setIsMobileMenuOpen(false);
     loadStats();
   };
 
@@ -547,6 +591,29 @@ export default function App() {
         background: 'var(--bg-primary)',
         padding: '20px'
       }}>
+        
+        {/* Dynamic Popups Notification */}
+        {notification && (
+          <div style={{
+            position: 'fixed',
+            bottom: '24px',
+            right: '24px',
+            background: notification.type === 'success' ? 'var(--success)' : notification.type === 'error' ? 'var(--danger)' : 'var(--bg-tertiary)',
+            color: '#fff',
+            padding: '12px 24px',
+            borderRadius: '8px',
+            zIndex: 1000,
+            boxShadow: '0 10px 25px rgba(0,0,0,0.3)',
+            fontWeight: '600',
+            fontSize: '0.9rem',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            animation: 'slideIn 0.3s ease'
+          }}>
+            {notification.message}
+          </div>
+        )}
         <div className="form-section" style={{width: '100%', maxWidth: '420px', padding: '36px', boxShadow: '0 10px 30px rgba(0,0,0,0.5)'}}>
           <div style={{textAlign: 'center', marginBottom: '28px'}}>
             <img src={logoImg} alt="Botivo Logo" style={{ 
@@ -581,6 +648,7 @@ export default function App() {
           </div>
           
           <form onSubmit={handleAuthSubmit}>
+            {authError && <div style={{ color: 'var(--danger)', marginBottom: '16px', textAlign: 'center', fontSize: '0.9rem', padding: '8px', background: 'rgba(239, 68, 68, 0.1)', borderRadius: '6px', border: '1px solid rgba(239, 68, 68, 0.3)' }}>{authError}</div>}
             <div className="form-group">
               <label>Username</label>
               <input 
@@ -665,8 +733,142 @@ export default function App() {
         </div>
       )}
 
-      {/* Navigation Sidebar */}
-      <aside className="sidebar">
+      {/* Mobile Drawer Navigation (Off-Canvas) */}
+      <div 
+        className={`mobile-drawer-overlay ${isMobileMenuOpen ? 'open' : ''}`}
+        onClick={() => setIsMobileMenuOpen(false)}
+      >
+        <aside className="mobile-drawer" onClick={(e) => e.stopPropagation()}>
+          <div className="mobile-drawer-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <img src={logoImg} alt="Botivo Logo" style={{ width: '30px', height: '30px', borderRadius: '6px', objectFit: 'contain' }} />
+              <h1 style={{ 
+                fontSize: '1.2rem', 
+                fontWeight: '800', 
+                letterSpacing: '0.5px', 
+                margin: 0,
+                background: 'linear-gradient(135deg, #a5b4fc, #6366f1)',
+                WebkitBackgroundClip: 'text',
+                WebkitTextFillColor: 'transparent'
+              }}>BOTIVO</h1>
+            </div>
+            <button 
+              type="button"
+              className="drawer-close-btn"
+              onClick={() => setIsMobileMenuOpen(false)}
+              aria-label="Close Menu"
+              style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '6px' }}
+            >
+              <X size={20} />
+            </button>
+          </div>
+
+          <nav className="sidebar-menu mobile-drawer-menu">
+            <div 
+              className={`menu-item ${activeTab === 'dashboard' ? 'active' : ''} ${isFirstRun ? 'locked' : ''}`}
+              onClick={() => handleTabSelect('dashboard')}
+              style={isFirstRun ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+            >
+              <LayoutDashboard size={18} />
+              <span>Dashboard</span>
+            </div>
+
+            <div 
+              className={`menu-item ${activeTab === 'company' ? 'active' : ''} ${isFirstRun && activeTab !== 'company' ? 'locked' : ''}`}
+              onClick={() => handleTabSelect('company')}
+              style={isFirstRun && activeTab !== 'company' ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+            >
+              <Settings size={18} />
+              <span>Company Profile</span>
+            </div>
+
+            <div 
+              className={`menu-item ${activeTab === 'products' ? 'active' : ''} ${isFirstRun && activeTab !== 'products' ? 'locked' : ''}`}
+              onClick={() => handleTabSelect('products')}
+              style={isFirstRun && activeTab !== 'products' ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+            >
+              <Package size={18} />
+              <span>Product Catalog</span>
+            </div>
+
+            <div 
+              className={`menu-item ${activeTab === 'customers' ? 'active' : ''} ${isFirstRun && activeTab !== 'customers' ? 'locked' : ''}`}
+              onClick={() => handleTabSelect('customers')}
+              style={isFirstRun && activeTab !== 'customers' ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+            >
+              <Users size={18} />
+              <span>Customers Index</span>
+            </div>
+
+            <div 
+              className={`menu-item ${activeTab === 'billing' ? 'active' : ''} ${isFirstRun ? 'locked' : ''}`}
+              onClick={() => handleTabSelect('billing')}
+              style={isFirstRun ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+            >
+              <FileText size={18} />
+              <span>Billing Engine</span>
+            </div>
+
+            <div 
+              className={`menu-item ${activeTab === 'statement' ? 'active' : ''} ${isFirstRun ? 'locked' : ''}`}
+              onClick={() => handleTabSelect('statement')}
+              style={isFirstRun ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+            >
+              <FileSpreadsheet size={18} />
+              <span>Statement of Invoices</span>
+            </div>
+
+            <div 
+              className={`menu-item ${activeTab === 'purchases' ? 'active' : ''} ${isFirstRun ? 'locked' : ''}`}
+              onClick={() => handleTabSelect('purchases')}
+              style={isFirstRun ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+            >
+              <Truck size={18} />
+              <span>Raw Material Purchases</span>
+            </div>
+
+            <div 
+              className={`menu-item ${activeTab === 'production' ? 'active' : ''} ${isFirstRun ? 'locked' : ''}`}
+              onClick={() => handleTabSelect('production')}
+              style={isFirstRun ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+            >
+              <Hammer size={18} />
+              <span>Production & Stock</span>
+            </div>
+
+            <div 
+              className={`menu-item ${activeTab === 'expenditures' ? 'active' : ''} ${isFirstRun ? 'locked' : ''}`}
+              onClick={() => handleTabSelect('expenditures')}
+              style={isFirstRun ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+            >
+              <Wallet size={18} />
+              <span>Factory Expenditures</span>
+            </div>
+
+            <div 
+              className={`menu-item ${activeTab === 'labour' ? 'active' : ''} ${isFirstRun ? 'locked' : ''}`}
+              onClick={() => handleTabSelect('labour')}
+              style={isFirstRun ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+            >
+              <Coins size={18} />
+              <span>Labour & Staff Payments</span>
+            </div>
+          </nav>
+
+          <div className="sidebar-footer">
+            {!isFirstRun && (
+              <div className="menu-item" onClick={() => { setIsMobileMenuOpen(false); handleLogout(); }} style={{ color: 'var(--danger)', borderTop: '1px solid var(--border-color)', borderRadius: '0', padding: '16px' }}>
+                <LogOut size={16} />
+                <span>Logout Session</span>
+              </div>
+            )}
+            <div style={{ marginTop: '10px' }}>v1.0.0 (Offline-First)</div>
+          </div>
+        </aside>
+      </div>
+
+      {/* Navigation Sidebar (Desktop) */}
+      <aside className="sidebar desktop-sidebar">
         <div className="sidebar-logo" style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '20px 16px', borderBottom: '1px solid var(--border-color)' }}>
           <img src={logoImg} alt="Botivo Logo" style={{ width: '32px', height: '32px', borderRadius: '6px', objectFit: 'contain' }} />
           <h1 style={{ 
@@ -733,6 +935,42 @@ export default function App() {
           >
             <FileSpreadsheet size={18} />
             <span>Statement of Invoices</span>
+          </div>
+
+          <div 
+            className={`menu-item ${activeTab === 'purchases' ? 'active' : ''} ${isFirstRun ? 'locked' : ''}`}
+            onClick={() => handleTabSelect('purchases')}
+            style={isFirstRun ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+          >
+            <Truck size={18} />
+            <span>Raw Material Purchases</span>
+          </div>
+
+          <div 
+            className={`menu-item ${activeTab === 'production' ? 'active' : ''} ${isFirstRun ? 'locked' : ''}`}
+            onClick={() => handleTabSelect('production')}
+            style={isFirstRun ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+          >
+            <Hammer size={18} />
+            <span>Production & Stock</span>
+          </div>
+
+          <div 
+            className={`menu-item ${activeTab === 'expenditures' ? 'active' : ''} ${isFirstRun ? 'locked' : ''}`}
+            onClick={() => handleTabSelect('expenditures')}
+            style={isFirstRun ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+          >
+            <Wallet size={18} />
+            <span>Factory Expenditures</span>
+          </div>
+
+          <div 
+            className={`menu-item ${activeTab === 'labour' ? 'active' : ''} ${isFirstRun ? 'locked' : ''}`}
+            onClick={() => handleTabSelect('labour')}
+            style={isFirstRun ? { opacity: 0.4, cursor: 'not-allowed' } : {}}
+          >
+            <Coins size={18} />
+            <span>Labour & Staff Payments</span>
           </div>
 
         </nav>
@@ -873,24 +1111,34 @@ export default function App() {
           </div>
         )}
         <header className="app-header">
-          <h2 className="header-title">
-            {activeTab === 'dashboard' && 'Operations Dashboard'}
-            {activeTab === 'company' && 'Company Settings Setup'}
-            {activeTab === 'products' && 'Product Inventory Catalog'}
-            {activeTab === 'customers' && 'Nested Customers Directory'}
-            {activeTab === 'billing' && 'Voucher Billing Engine'}
-            {activeTab === 'statement' && 'Statement of Invoices'}
-            {activeTab === 'sync' && 'Synchronization Center'}
-          </h2>
+          <div className="header-left-cluster">
+            <button 
+              type="button" 
+              className="mobile-hamburger-btn" 
+              onClick={() => setIsMobileMenuOpen(true)}
+              aria-label="Open Navigation Menu"
+            >
+              <Menu size={22} />
+            </button>
+            <div className="mobile-header-brand">
+              <img src={logoImg} alt="Botivo" style={{ width: '26px', height: '26px', borderRadius: '5px', objectFit: 'contain' }} />
+              <span style={{ fontWeight: '800', fontSize: '1.05rem', letterSpacing: '0.5px' }}>BOTIVO</span>
+            </div>
+            <h2 className="header-title">
+              {activeTab === 'dashboard' && 'Dashboard'}
+              {activeTab === 'company' && 'Company Settings Setup'}
+              {activeTab === 'products' && 'Product Inventory Catalog'}
+              {activeTab === 'customers' && 'Customers Directory'}
+              {activeTab === 'billing' && 'Voucher Billing Engine'}
+              {activeTab === 'statement' && 'Statement of Invoices'}
+              {activeTab === 'purchases' && 'Raw Material Purchases'}
+              {activeTab === 'production' && 'Production & Stock'}
+              {activeTab === 'expenditures' && 'Factory Expenditures'}
+              {activeTab === 'labour' && 'Labour & Staff Payments'}
+            </h2>
+          </div>
 
           <div className="header-controls">
-            {/* Sync Alert indicator badge */}
-            {stats.pending > 0 && (
-              <span className="pending-badge" onClick={() => handleTabSelect('company')} style={{cursor: 'pointer'}}>
-                {stats.pending} Sync Actions Pending
-              </span>
-            )}
-            
             {/* Theme Switch Toggle Button */}
             <button 
               onClick={handleThemeToggle}
@@ -908,106 +1156,14 @@ export default function App() {
               }}
               title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             >
-              {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+              {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
             </button>
-
-            {/* Connection Toggle Pill */}
-            <div 
-              className={`conn-pill ${isOnline ? 'online' : 'offline'}`}
-              onClick={handleToggleOnline}
-            >
-              <div className="conn-dot"></div>
-              <span>{isOnline ? 'Online' : 'Offline'}</span>
-            </div>
           </div>
         </header>
 
         <main className="content-body">
           {activeTab === 'dashboard' && (
-            <div>
-              {/* Centerpiece Create Invoice CTA Card */}
-              <div style={{
-                background: 'linear-gradient(135deg, #4f46e5, #6366f1)',
-                borderRadius: '12px',
-                padding: '36px 32px',
-                textAlign: 'center',
-                marginBottom: '32px',
-                boxShadow: '0 8px 30px rgba(99, 102, 241, 0.25)',
-                position: 'relative',
-                overflow: 'hidden',
-                border: '1px solid rgba(255,255,255,0.1)'
-              }}>
-                <div style={{position: 'relative', zIndex: 2}}>
-                  <h2 style={{fontSize: '1.75rem', fontWeight: '800', marginBottom: '8px', color: '#fff'}}>Create New Tax Invoice</h2>
-                  <p style={{color: '#e0e7ff', fontSize: '0.95rem', marginBottom: '24px', maxWidth: '600px', margin: '0 auto 24px', lineHeight: '1.6'}}>
-                    Compile goods/services, apply customer contract rate overrides, execute automatic state-specific CGST/SGST/IGST tax routing, and print professional A4 invoices.
-                  </p>
-                  <button 
-                    className="btn btn-primary" 
-                    onClick={() => handleTabSelect('billing')}
-                    style={{
-                      background: '#fff', 
-                      color: '#4f46e5', 
-                      fontSize: '1.05rem', 
-                      padding: '12px 36px',
-                      borderRadius: '8px',
-                      fontWeight: '700',
-                      boxShadow: '0 4px 15px rgba(0,0,0,0.15)',
-                      border: 'none',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    Create Invoice Now
-                  </button>
-                </div>
-              </div>
-
-              {/* Counts metrics */}
-              <div className="dashboard-grid">
-                <div className="card" onClick={() => handleTabSelect('products')} style={{cursor: 'pointer'}}>
-                  <div className="card-title">Product Catalog</div>
-                  <div className="card-value">{stats.products}</div>
-                  <div className="card-desc">Total active items cataloged</div>
-                </div>
-
-                <div className="card" onClick={() => handleTabSelect('customers')} style={{cursor: 'pointer'}}>
-                  <div className="card-title">Customers Master</div>
-                  <div className="card-value">{stats.customers}</div>
-                  <div className="card-desc">Registered commercial accounts</div>
-                </div>
-
-                <div className="card" onClick={() => handleTabSelect('company')} style={{cursor: 'pointer'}}>
-                  <div className="card-title">Recorded Invoices</div>
-                  <div className="card-value">{stats.invoices}</div>
-                  <div className="card-desc">Vouchers registered locally</div>
-                </div>
-
-                <div className="card" onClick={() => handleTabSelect('company')} style={{cursor: 'pointer'}}>
-                  <div className="card-title">Pending Sync Queue</div>
-                  <div className="card-value" style={{color: stats.pending > 0 ? 'var(--warning)' : 'var(--success)'}}>
-                    {stats.pending}
-                  </div>
-                  <div className="card-desc">Mutations awaiting cloud upload</div>
-                </div>
-              </div>
-
-              {/* Quick Actions Panel */}
-              <h3 style={{fontWeight: '600', fontSize: '1.05rem', marginBottom: '16px'}}>Quick Shortcuts</h3>
-              <div style={{display: 'flex', gap: '16px', flexWrap: 'wrap'}}>
-                <button className="btn btn-primary" onClick={() => handleTabSelect('billing')}>
-                  Compile New Invoice
-                </button>
-                <button className="btn btn-secondary" onClick={() => handleTabSelect('company')}>
-                  Configure Company Setup
-                </button>
-                <button className="btn btn-secondary" onClick={() => handleTabSelect('customers')}>
-                  Manage Pricing Overrides
-                </button>
-                <button className="btn btn-secondary" onClick={handleToggleOnline} style={{border: '1px dashed var(--accent)'}}>
-                  Toggle Connection State (Simulation)
-                </button>
-              </div>
-            </div>
+            <BusinessDashboard onNotify={notify} onNavigate={handleTabSelect} />
           )}
 
           {activeTab === 'company' && (
@@ -1023,7 +1179,7 @@ export default function App() {
           )}
 
           {activeTab === 'products' && (
-            <ProductCatalog onNotify={notify} onSave={loadStats} />
+            <ProductCatalog onNotify={notify} onSave={loadStats} isFirstRun={isFirstRun} />
           )}
 
           {activeTab === 'customers' && (
@@ -1036,6 +1192,22 @@ export default function App() {
 
           {activeTab === 'statement' && (
             <StatementOfInvoices onNotify={notify} />
+          )}
+
+          {activeTab === 'purchases' && (
+            <PurchaseManagement onNotify={notify} onSave={loadStats} />
+          )}
+
+          {activeTab === 'production' && (
+            <ProductionManagement onNotify={notify} onSave={loadStats} />
+          )}
+
+          {activeTab === 'expenditures' && (
+            <ExpenditureManagement onNotify={notify} onSave={loadStats} />
+          )}
+
+          {activeTab === 'labour' && (
+            <LabourPaymentManagement onNotify={notify} onSave={loadStats} />
           )}
 
         </main>

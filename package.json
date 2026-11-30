@@ -2,6 +2,8 @@
   "name": "botivo",
   "private": true,
   "version": "1.0.0",
+  "description": "Botivo GST Billing Software",
+  "author": "Botivo",
   "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
@@ -16,6 +18,7 @@
     "build:ios": "vite build && cap sync ios"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.119.2",
     "exceljs": "^4.4.0",
     "lucide-react": "^1.17.0",
     "qrcode": "^1.5.4",
@@ -54,7 +57,8 @@
       "package.json"
     ],
     "win": {
-      "target": "zip"
+      "target": "nsis",
+      "icon": "electron/icon.ico"
     },
     "mac": {
       "target": "dmg"
