@@ -43,11 +43,15 @@ import {
   X
 } from 'lucide-react';
 
+const APP_VERSION = 'v1.5';
+const APP_BUILD = '2026-12-01-1515';
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
   const [syncLogs, setSyncLogs] = useState([]);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
   
   // Simple Session Auth
   const [isLoggedIn, setIsLoggedIn] = useState(false);
@@ -108,6 +112,34 @@ export default function App() {
     }, 2500);
 
     return () => clearTimeout(timer);
+  }, []);
+
+  // Auto-detect newly deployed web versions so iPad/mobile tabs never stay on stale cache
+  useEffect(() => {
+    if (window.electron && window.electron.isElectron) return;
+    const checkVersion = async () => {
+      try {
+        const res = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const info = await res.json();
+        if (info && info.build && info.build !== APP_BUILD) {
+          setUpdateAvailable(true);
+        }
+      } catch (e) {
+        // Ignore offline checks
+      }
+    };
+    checkVersion();
+    const onFocus = () => checkVersion();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkVersion();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, []);
 
   const handleThemeToggle = () => {
@@ -641,7 +673,7 @@ export default function App() {
             }}>
               Botivo
             </h1>
-            <span style={{fontSize: '0.8rem', color: 'var(--text-secondary)'}}>Cross-Platform Native Terminal</span>
+            <span style={{fontSize: '0.8rem', color: 'var(--text-secondary)'}}>Cross-Platform Native Terminal • {APP_VERSION}</span>
           </div>
 
           <div style={{display: 'flex', borderBottom: '1px solid var(--border-color)', marginBottom: '24px'}}>
@@ -988,7 +1020,7 @@ export default function App() {
               <span>Logout Session</span>
             </div>
           )}
-          <div style={{marginTop: '10px'}}>v1.0.0 (Offline-First)</div>
+          <div style={{marginTop: '10px'}}>{APP_VERSION} (Cloud Sync Active)</div>
         </div>
       </aside>
 
@@ -1145,6 +1177,38 @@ export default function App() {
           </div>
 
           <div className="header-controls">
+            {updateAvailable && (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                style={{
+                  background: '#16a34a',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: '8px',
+                  padding: '6px 12px',
+                  fontSize: '0.78rem',
+                  fontWeight: '700',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}
+              >
+                <RefreshCw size={14} /> Update Ready — Tap to Reload
+              </button>
+            )}
+            <span style={{
+              fontSize: '0.74rem',
+              fontWeight: '700',
+              color: 'var(--text-muted)',
+              padding: '4px 8px',
+              borderRadius: '6px',
+              background: 'var(--bg-tertiary)',
+              border: '1px solid var(--border-color)'
+            }}>
+              {APP_VERSION}
+            </span>
             {/* Theme Switch Toggle Button */}
             <button 
               onClick={handleThemeToggle}
