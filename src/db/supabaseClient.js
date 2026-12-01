@@ -138,15 +138,17 @@ export async function supabaseBatchUpsertRecords(username, itemsList = []) {
       updated_at: now
     }));
 
-    const chunkSize = 100;
+    const chunkSize = 10;
     for (let i = 0; i < payload.length; i += chunkSize) {
       const chunk = payload.slice(i, i + chunkSize);
       const { error } = await supabase
         .from('botivo_records')
         .upsert(chunk, { onConflict: 'id' });
       if (error) {
-        console.warn('Supabase batch upsert error:', error);
-        return false;
+        console.warn('Supabase batch chunk upsert error, retrying individually:', error);
+        for (const single of chunk) {
+          await supabase.from('botivo_records').upsert(single, { onConflict: 'id' });
+        }
       }
     }
     return true;
