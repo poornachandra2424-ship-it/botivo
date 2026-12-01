@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { dbAdapter } from '../db/dbAdapter';
 import { 
   Plus, Printer, FileText, ShoppingCart, Trash2, ArrowRight, UserCheck, 
-  AlertTriangle, Layers, Search, X, Check, ChevronDown, UserPlus, Clock, DollarSign, Save 
+  AlertTriangle, Layers, Search, X, Check, ChevronDown, UserPlus, Clock, DollarSign, Save, Edit3 
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { 
@@ -11,54 +11,13 @@ import {
   computeFinishedGoodsStock, 
   getProductStockBadge 
 } from '../utils/stockEngine';
-
-// Indian Currency Number to Words converter (Lakh/Crore system)
-function convertNumberToWords(amount) {
-  const num = Math.floor(amount);
-  if (num === 0) return "Rupees Zero Only";
-
-  const ones = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", 
-                "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
-  const tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
-
-  function helper(n) {
-    if (n < 20) return ones[n];
-    const t = Math.floor(n / 10);
-    const o = n % 10;
-    return tens[t] + (o ? " " + ones[o] : "");
-  }
-
-  function getHundreds(n) {
-    const h = Math.floor(n / 100);
-    const remainder = n % 100;
-    return (h ? ones[h] + " Hundred" : "") + (h && remainder ? " and " : "") + (remainder ? helper(remainder) : "");
-  }
-
-  let result = "";
-  const cr = Math.floor(num / 10000000);
-  let rem = num % 10000000;
-  if (cr) {
-    result += getHundreds(cr) + " Crore ";
-  }
-
-  const lakh = Math.floor(rem / 100000);
-  rem = rem % 100000;
-  if (lakh) {
-    result += helper(lakh) + " Lakh ";
-  }
-
-  const thousand = Math.floor(rem / 1000);
-  rem = rem % 1000;
-  if (thousand) {
-    result += helper(thousand) + " Thousand ";
-  }
-
-  if (rem) {
-    result += getHundreds(rem);
-  }
-
-  return ("Rupees " + result.trim() + " Only").replace(/\s+/g, ' ');
-}
+import InvoiceDocument from './InvoiceDocument';
+import InvoicePreviewModal from './InvoicePreviewModal';
+import {
+  computeInvoiceTotals,
+  resolveInvoiceTaxSplitMode,
+  buildInvoicePrintHtml
+} from '../utils/invoiceUtils';
 
 // Helper to parse invoice numbers like INV-2026-00001 or INV-5
 function parseInvoiceNumber(invNum) {
@@ -152,13 +111,18 @@ function getNextInvoiceParts(invoices, targetYear) {
   };
 }
 
-export default function BillingEngine({ onNotify }) {
+export default function BillingEngine({ onNotify, editingInvoice = null, onClearEditingInvoice = null }) {
   const invoiceRef = useRef(null);
   // Global catalogs
   const [company, setCompany] = useState(null);
   const [vehicles, setVehicles] = useState([]);
   const [products, setProducts] = useState([]);
   const [customers, setCustomers] = useState([]);
+  const [allInvoices, setAllInvoices] = useState([]);
+
+  // Editing / overwrite tracking & fallback web preview modal
+  const [editingInvoiceId, setEditingInvoiceId] = useState(null);
+  const [previewModalInvoice, setPreviewModalInvoice] = useState(null);
   
   // Cascaded arrays
   const [profiles, setProfiles] = useState([]);
@@ -228,120 +192,140 @@ export default function BillingEngine({ onNotify }) {
   // Tax mode override ('SPLIT' | 'IGST' | 'NONE')
   const [taxSplitMode, setTaxSplitMode] = useState('SPLIT');
 
-  // Perform Calculations
-  const calculateTotals = () => {
-    let taxableTotal = 0;
-    let cgstTotal = 0;
-    let sgstTotal = 0;
-    let igstTotal = 0;
+  // Perform Calculations using shared helper
+  const totals = computeInvoiceTotals(lineItems, invoiceHeaders, taxSplitMode);
 
-    const isNoGst = taxSplitMode === 'NONE';
-    const isIntraState = taxSplitMode === 'SPLIT';
-
-    lineItems.forEach(item => {
-      taxableTotal += item.taxable_value;
-      if (!isNoGst) {
-        if (isIntraState) {
-          cgstTotal += item.tax_value / 2;
-          sgstTotal += item.tax_value / 2;
-        } else {
-          igstTotal += item.tax_value;
-        }
-      }
-    });
-
-    const transportFee = parseFloat(invoiceHeaders?.transport_fee) || 0;
-    const transportGstRate = parseFloat(invoiceHeaders?.transport_gst_rate) || 0;
-    if (transportFee > 0) {
-      taxableTotal += transportFee;
-      if (!isNoGst) {
-        const transportTax = (transportFee * transportGstRate) / 100;
-        if (isIntraState) {
-          cgstTotal += transportTax / 2;
-          sgstTotal += transportTax / 2;
-        } else {
-          igstTotal += transportTax;
-        }
-      }
-    }
-
-    const grandTotal = isNoGst ? taxableTotal : (taxableTotal + cgstTotal + sgstTotal + igstTotal);
-
-    return {
-      taxable_amount_total: taxableTotal,
-      cgst_total: cgstTotal,
-      sgst_total: sgstTotal,
-      igst_total: igstTotal,
-      grand_total: grandTotal,
-      isIntraState,
-      isNoGst
-    };
-  };
-
-  const calculateHsnSummary = () => {
-    if (taxSplitMode === 'NONE') return [];
-    const summary = {};
-    const activeCustomer = customers.find(c => c.id === selectedCustomerId);
-    const companyState = (company && company.gstin) ? company.gstin.substring(0, 2) : '';
-    const customerState = (activeCustomer && activeCustomer.customer_gstin) ? activeCustomer.customer_gstin.substring(0, 2) : '';
-    
-    let isIntraState = taxSplitMode === 'SPLIT';
-
-    lineItems.forEach(item => {
-      const hsn = item.hsn_code_snapshot || 'N/A';
-      const taxRate = item.gst_percentage_snapshot || 0;
-      
-      if (!summary[hsn]) {
-        summary[hsn] = {
-          hsn,
-          taxable_value: 0,
-          tax_rate: taxRate,
-          cgst_rate: isIntraState ? taxRate / 2 : 0,
-          cgst_amount: 0,
-          sgst_rate: isIntraState ? taxRate / 2 : 0,
-          sgst_amount: 0,
-          igst_rate: !isIntraState ? taxRate : 0,
-          igst_amount: 0,
-          total_tax: 0
-        };
-      }
-      
-      summary[hsn].taxable_value += item.taxable_value;
-      if (isIntraState) {
-        summary[hsn].cgst_amount += item.tax_value / 2;
-        summary[hsn].sgst_amount += item.tax_value / 2;
-      } else {
-        summary[hsn].igst_amount += item.tax_value;
-      }
-      summary[hsn].total_tax += item.tax_value;
-    });
-    
-    const transportFee = parseFloat(invoiceHeaders?.transport_fee) || 0;
-    const transportGstRate = parseFloat(invoiceHeaders?.transport_gst_rate) || 0;
-    if (transportFee > 0) {
-      const transportTax = (transportFee * transportGstRate) / 100;
-      summary['9965 (Transport)'] = {
-        hsn: '9965 (Transport)',
-        taxable_value: transportFee,
-        tax_rate: transportGstRate,
-        cgst_rate: isIntraState ? transportGstRate / 2 : 0,
-        cgst_amount: isIntraState ? transportTax / 2 : 0,
-        sgst_rate: isIntraState ? transportGstRate / 2 : 0,
-        sgst_amount: isIntraState ? transportTax / 2 : 0,
-        igst_rate: !isIntraState ? transportGstRate : 0,
-        igst_amount: !isIntraState ? transportTax : 0,
-        total_tax: transportTax
+  // Recalculate existing line items when toggling between GST and No-GST (Challan) mode
+  const handleTaxSplitModeChange = (nextMode) => {
+    setTaxSplitMode(nextMode);
+    const isNoGst = nextMode === 'NONE';
+    setLineItems(prev => prev.map(item => {
+      const prod = products.find(p => p.id === item.product_id);
+      const baseRate = parseFloat(item.applied_rate) || 0;
+      const qty = parseFloat(item.quantity) || 0;
+      const taxable = qty * baseRate;
+      const gstPct = isNoGst ? 0 : (prod ? parseFloat(prod.gst_percentage) || 0 : parseFloat(item.gst_percentage_snapshot) || 0);
+      const tax = isNoGst ? 0 : (taxable * (gstPct / 100));
+      return {
+        ...item,
+        taxable_value: taxable,
+        gst_percentage_snapshot: gstPct,
+        tax_value: tax,
+        total_amount: isNoGst ? taxable : (taxable + tax)
       };
-    }
-
-    return Object.values(summary);
+    }));
   };
-
-  const totals = calculateTotals();
 
   useEffect(() => {
-    loadSetupData();
+    loadSetupData({ skipAutoNumber: !!editingInvoice });
   }, []);
+
+  // Load an existing invoice into the form when triggered externally (Edit Invoice)
+  const loadInvoiceForEditing = async (inv) => {
+    if (!inv) return;
+    try {
+      const [custProfiles, invItems] = await Promise.all([
+        dbAdapter.query('DeliveryProfiles', 'select', { filter: { customer_id: inv.customer_id } }),
+        dbAdapter.query('InvoiceItems', 'select', { filter: { invoice_id: inv.id } })
+      ]);
+
+      const profList = custProfiles || [];
+      setProfiles(profList);
+      setIsCascadingActive(true);
+      setSelectedCustomerId(inv.customer_id || '');
+      setSelectedProfileId(inv.delivery_profile_id || (profList[0]?.id || ''));
+      setSelectedVehicleId(inv.vehicle_id || '');
+
+      if (inv.delivery_profile_id) {
+        const overrides = await dbAdapter.query('CustomerCustomRates', 'select', {
+          filter: { delivery_profile_id: inv.delivery_profile_id }
+        });
+        setCustomRates(overrides || []);
+      } else {
+        setCustomRates([]);
+      }
+
+      const itemsList = invItems || [];
+      const resolvedMode = resolveInvoiceTaxSplitMode(inv, itemsList);
+      setTaxSplitMode(resolvedMode);
+
+      const parsedNum = parseInvoiceNumber(inv.invoice_number);
+      if (parsedNum) {
+        setInvoiceYear(parsedNum.year || (inv.invoice_date || '').substring(0, 4) || String(new Date().getFullYear()));
+        setInvoiceSeq(parsedNum.seqStr || '00001');
+      }
+
+      const days = inv.credit_days !== undefined && inv.credit_days !== null ? String(inv.credit_days) : '0';
+      setCreditDaysVal(days);
+
+      setInvoiceHeaders({
+        invoice_number: inv.invoice_number,
+        invoice_date: inv.invoice_date || new Date().toISOString().substring(0, 10),
+        po_number_override: inv.po_number_override || '',
+        po_date_override: inv.po_date_override || '',
+        vehicle_number_override: inv.vehicle_number_override || '',
+        payment_mode: inv.payment_mode || 'CASH',
+        transport_fee: inv.transport_fee ? String(inv.transport_fee) : '',
+        transport_gst_rate: inv.transport_gst_rate !== undefined && inv.transport_gst_rate !== null ? String(inv.transport_gst_rate) : '5'
+      });
+
+      setLineItems(itemsList.map(it => ({
+        ...it,
+        quantity: parseFloat(it.quantity) || 0,
+        applied_rate: parseFloat(it.applied_rate) || 0,
+        taxable_value: parseFloat(it.taxable_value) || 0,
+        gst_percentage_snapshot: parseFloat(it.gst_percentage_snapshot) || 0,
+        tax_value: parseFloat(it.tax_value) || 0,
+        total_amount: parseFloat(it.total_amount) || 0
+      })));
+
+      setEditingInvoiceId(inv.id);
+      setCustomerSearchQuery('');
+      onNotify?.(`Loaded Invoice ${inv.invoice_number} for editing.`, 'info');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      console.error('Failed to load invoice for editing:', err);
+      onNotify?.('Failed to load invoice details for editing.', 'error');
+    }
+  };
+
+  useEffect(() => {
+    if (editingInvoice && editingInvoice.id) {
+      loadInvoiceForEditing(editingInvoice);
+    }
+  }, [editingInvoice?.id]);
+
+  const cancelEditingInvoice = async () => {
+    setEditingInvoiceId(null);
+    onClearEditingInvoice?.();
+    setLineItems([]);
+    setSelectedCustomerId('');
+    setSelectedProfileId('');
+    setSelectedVehicleId('');
+    setIsCascadingActive(false);
+    setCreditDaysVal('0');
+    setTaxSplitMode('SPLIT');
+    setInvoiceHeaders({
+      invoice_number: `INV-${new Date().getFullYear()}-00001`,
+      invoice_date: new Date().toISOString().substring(0, 10),
+      po_number_override: '',
+      po_date_override: '',
+      vehicle_number_override: '',
+      payment_mode: 'CASH',
+      transport_fee: '',
+      transport_gst_rate: '5'
+    });
+    await loadSetupData({ skipAutoNumber: false });
+  };
+
+  // Detect live duplicate invoice number match
+  const matchingExistingInvoice = useMemo(() => {
+    const num = (invoiceHeaders.invoice_number || '').trim().toLowerCase();
+    if (!num) return null;
+    return allInvoices.find(
+      h => (h.invoice_number || '').trim().toLowerCase() === num && h.id !== editingInvoiceId
+    ) || null;
+  }, [allInvoices, invoiceHeaders.invoice_number, editingInvoiceId]);
 
   // Close customer combobox on outside click
   useEffect(() => {
@@ -392,7 +376,7 @@ export default function BillingEngine({ onNotify }) {
     }
   }, [company, totals?.grand_total, invoiceHeaders?.invoice_number]);
 
-  const loadSetupData = async () => {
+  const loadSetupData = async ({ skipAutoNumber = false } = {}) => {
     try {
       const companies = await dbAdapter.query('CompanyMaster', 'select');
       if (companies && companies.length > 0) {
@@ -415,6 +399,7 @@ export default function BillingEngine({ onNotify }) {
 
       setProducts(prodData || []);
       setCustomers(custData || []);
+      setAllInvoices(invoices || []);
       setMoulds(mldData || []);
       setRawMaterials(rawData || []);
       setDailyProductions(prdData || []);
@@ -422,13 +407,15 @@ export default function BillingEngine({ onNotify }) {
       setPurchaseVouchers(purData || []);
       setAllInvoiceItems(invItemsData || []);
 
-      // Auto generate sequential invoice number (remembering last changes per year)
-      const invDate = invoiceHeaders.invoice_date || new Date().toISOString().substring(0, 10);
-      const initYear = invDate.substring(0, 4) || String(new Date().getFullYear());
-      const nextParts = getNextInvoiceParts(invoices || [], initYear);
-      setInvoiceYear(nextParts.year);
-      setInvoiceSeq(nextParts.sequence);
-      setInvoiceHeaders(prev => ({ ...prev, invoice_number: nextParts.fullNumber }));
+      if (!skipAutoNumber) {
+        // Auto generate sequential invoice number (remembering last changes per year)
+        const invDate = invoiceHeaders.invoice_date || new Date().toISOString().substring(0, 10);
+        const initYear = invDate.substring(0, 4) || String(new Date().getFullYear());
+        const nextParts = getNextInvoiceParts(invoices || [], initYear);
+        setInvoiceYear(nextParts.year);
+        setInvoiceSeq(nextParts.sequence);
+        setInvoiceHeaders(prev => ({ ...prev, invoice_number: nextParts.fullNumber }));
+      }
     } catch (err) {
       console.error(err);
       onNotify("Error initializing billing dependencies", "error");
@@ -507,7 +494,9 @@ export default function BillingEngine({ onNotify }) {
     setSelectedProfileId('');
     setProfiles([]);
     setCustomRates([]);
-    setLineItems([]);
+    if (!editingInvoiceId) {
+      setLineItems([]);
+    }
     
     setInvoiceHeaders(prev => ({
       ...prev,
@@ -825,8 +814,66 @@ export default function BillingEngine({ onNotify }) {
       return;
     }
 
+    // Synchronously reserve browser print tab if Web/iPad user clicked "Save & Open PDF"
+    // so Safari popup blocker allows opening after async database save
+    let preOpenedPrintWin = null;
+    if (openPdf && !dbAdapter.isElectron) {
+      try {
+        preOpenedPrintWin = window.open('', '_blank');
+      } catch (e) {
+        preOpenedPrintWin = null;
+      }
+    }
+
+    const closePreOpened = () => {
+      if (preOpenedPrintWin && !preOpenedPrintWin.closed) {
+        try { preOpenedPrintWin.close(); } catch (e) {}
+      }
+    };
+
     try {
-      const invoiceId = dbAdapter.generateId();
+      const cleanInvNum = invoiceHeaders.invoice_number.trim();
+      const normalizedNum = cleanInvNum.toLowerCase();
+
+      // Fetch latest invoices to strictly prevent duplicate invoice numbers
+      const latestHeaders = (await dbAdapter.query('InvoiceHeader', 'select')) || [];
+      const matchingHeaders = latestHeaders.filter(
+        h => (h.invoice_number || '').trim().toLowerCase() === normalizedNum
+      );
+
+      let targetInvoiceId = editingInvoiceId || null;
+      let isOverwrite = false;
+
+      if (editingInvoiceId) {
+        const conflicting = matchingHeaders.filter(h => h.id !== editingInvoiceId);
+        if (conflicting.length > 0) {
+          const c = customers.find(x => x.id === conflicting[0].customer_id);
+          const ok = window.confirm(
+            `Invoice ${cleanInvNum} already exists (${c?.legal_name || 'Customer'}, ₹${parseFloat(conflicting[0].grand_total || 0).toFixed(2)}).\n\nClick OK to OVERWRITE that invoice and remove duplicates, or Cancel to pick another invoice number.`
+          );
+          if (!ok) {
+            closePreOpened();
+            return;
+          }
+        }
+        isOverwrite = true;
+      } else if (matchingHeaders.length > 0) {
+        const firstMatch = matchingHeaders[0];
+        const c = customers.find(x => x.id === firstMatch.customer_id);
+        const ok = window.confirm(
+          `Invoice ${cleanInvNum} already exists (${c?.legal_name || 'Customer'}, ₹${parseFloat(firstMatch.grand_total || 0).toFixed(2)}).\n\nDo you want to OVERWRITE the existing invoice with these new details?\n\nClick OK to Overwrite, or Cancel to change the invoice number.`
+        );
+        if (!ok) {
+          closePreOpened();
+          return;
+        }
+        targetInvoiceId = firstMatch.id;
+        isOverwrite = true;
+      } else {
+        targetInvoiceId = dbAdapter.generateId();
+      }
+
+      const invoiceId = targetInvoiceId;
 
       const invDateStr = invoiceHeaders.invoice_date || new Date().toISOString().substring(0, 10);
       const parsedDays = parseInt(creditDaysVal, 10);
@@ -853,10 +900,10 @@ export default function BillingEngine({ onNotify }) {
         finalCollectedAmount = 0;
       }
 
-      // Write Header
+      // Header Payload (includes tax_split_mode & transport details for exact PDF reconstruction & edit)
       const headerRow = {
         id: invoiceId,
-        invoice_number: invoiceHeaders.invoice_number.trim(),
+        invoice_number: cleanInvNum,
         invoice_date: invoiceHeaders.invoice_date,
         customer_id: selectedCustomerId,
         delivery_profile_id: selectedProfileId,
@@ -864,6 +911,9 @@ export default function BillingEngine({ onNotify }) {
         vehicle_number_override: invoiceHeaders.vehicle_number_override.trim() || null,
         po_number_override: invoiceHeaders.po_number_override.trim() || null,
         po_date_override: invoiceHeaders.po_date_override || null,
+        tax_split_mode: taxSplitMode,
+        transport_fee: parseFloat(invoiceHeaders.transport_fee) || 0,
+        transport_gst_rate: parseFloat(invoiceHeaders.transport_gst_rate) || 0,
         taxable_amount_total: totals.taxable_amount_total,
         cgst_total: totals.cgst_total,
         sgst_total: totals.sgst_total,
@@ -877,9 +927,33 @@ export default function BillingEngine({ onNotify }) {
         collected_amount: finalCollectedAmount
       };
 
-      await dbAdapter.query('InvoiceHeader', 'insert', headerRow);
+      if (isOverwrite) {
+        // Delete existing line items belonging to this invoice (and any old duplicates with same invoice number)
+        const idsToClearItems = new Set([invoiceId, ...matchingHeaders.map(h => h.id)]);
+        const existingItems = (await dbAdapter.query('InvoiceItems', 'select')) || [];
+        for (const oldItem of existingItems) {
+          if (idsToClearItems.has(oldItem.invoice_id)) {
+            await dbAdapter.query('InvoiceItems', 'delete', { id: oldItem.id });
+          }
+        }
+        // Clean up any duplicate headers sharing the exact same invoice_number
+        for (const dup of matchingHeaders) {
+          if (dup.id !== invoiceId) {
+            await dbAdapter.query('InvoiceHeader', 'delete', { id: dup.id });
+          }
+        }
 
-      // Write Items
+        const existsInDb = latestHeaders.some(h => h.id === invoiceId);
+        if (existsInDb) {
+          await dbAdapter.query('InvoiceHeader', 'update', headerRow);
+        } else {
+          await dbAdapter.query('InvoiceHeader', 'insert', headerRow);
+        }
+      } else {
+        await dbAdapter.query('InvoiceHeader', 'insert', headerRow);
+      }
+
+      // Write fresh Invoice Items
       for (const item of lineItems) {
         await dbAdapter.query('InvoiceItems', 'insert', {
           id: dbAdapter.generateId(),
@@ -898,165 +972,50 @@ export default function BillingEngine({ onNotify }) {
         });
       }
 
-      // Generate & Save PDF before resetting state!
+      // Generate & Save/Open PDF before resetting state!
       const element = invoiceRef.current;
       if (element) {
-        let styles = '';
-        for (const sheet of document.styleSheets) {
-          try {
-            for (const rule of sheet.cssRules) {
-              styles += rule.cssText;
-            }
-          } catch (e) {
-            // Ignore cross-origin stylesheet errors
-          }
-        }
-        
         const isNoGst = taxSplitMode === 'NONE';
-        const pageOrientation = isNoGst ? 'landscape' : 'portrait';
-        const pageMargin = isNoGst ? '3mm' : '6mm 8mm';
-        
-        const htmlContent = `
-          <!DOCTYPE html>
-          <html>
-            <head>
-              <meta charset="utf-8" />
-              <title>${invoiceHeaders.invoice_number}</title>
-              <style>
-                ${styles}
-                @page { 
-                  size: A4 ${pageOrientation}; 
-                  margin: ${pageMargin}; 
-                }
-                * { 
-                  box-sizing: border-box; 
-                  -webkit-print-color-adjust: exact !important; 
-                  print-color-adjust: exact !important; 
-                }
-                html, body { 
-                  background: #fff !important; 
-                  color: #000 !important; 
-                  margin: 0; 
-                  padding: 2mm; 
-                  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
-                  width: 100%;
-                }
-                .invoice-page-separator {
-                  display: none !important;
-                }
-                .no-print-toolbar {
-                  display: flex;
-                  justify-content: space-between;
-                  align-items: center;
-                  padding: 10px 16px;
-                  background: #1e293b;
-                  color: #fff;
-                  position: sticky;
-                  top: 0;
-                  z-index: 99999;
-                  margin-bottom: 12px;
-                  border-radius: 6px;
-                  box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-                  font-family: system-ui, -apple-system, sans-serif;
-                }
-                @media print {
-                  .no-print-toolbar {
-                    display: none !important;
-                  }
-                }
-                ${isNoGst ? `
-                .invoice-landscape-container { 
-                  display: flex !important;
-                  flex-direction: row !important;
-                  width: 100% !important; 
-                  max-width: none !important; 
-                  margin: 0 !important; 
-                  padding: 0 !important;
-                  box-shadow: none !important; 
-                  border: none !important;
-                  background: #fff !important; 
-                  color: #000 !important; 
-                  gap: 8mm !important;
-                  page-break-inside: avoid !important;
-                }
-                .invoice-landscape-container > div:first-child {
-                  flex: 1 !important;
-                  border-right: 1.5px dashed #555 !important;
-                  padding-right: 4mm !important;
-                }
-                .invoice-landscape-container > div:last-child {
-                  flex: 1 !important;
-                  padding-left: 4mm !important;
-                }
-                ` : `
-                .invoice-portrait-container {
-                  width: 100% !important;
-                  display: block !important;
-                  padding: 0 !important;
-                  margin: 0 !important;
-                  box-shadow: none !important;
-                  border: none !important;
-                }
-                .invoice-portrait-page {
-                  width: 100% !important;
-                  box-sizing: border-box !important;
-                  border: 1.5px solid #000 !important;
-                  padding: 10px !important;
-                  margin-bottom: 0 !important;
-                  page-break-after: always !important;
-                  break-after: page !important;
-                  box-shadow: none !important;
-                }
-                .invoice-portrait-page:last-child {
-                  page-break-after: auto !important;
-                  break-after: auto !important;
-                  margin-bottom: 0 !important;
-                }
-                `}
-              </style>
-            </head>
-            <body>
-              <div class="no-print-toolbar">
-                <span style="font-weight: 700; font-size: 15px;">Invoice #${invoiceHeaders.invoice_number}</span>
-                <div style="display: flex; gap: 8px;">
-                  <button onclick="window.print()" style="background: #2563eb; color: #fff; border: none; padding: 8px 16px; border-radius: 6px; font-weight: 700; cursor: pointer; font-size: 14px;">🖨️ Print / Save as PDF</button>
-                  <button onclick="window.close()" style="background: #475569; color: #fff; border: none; padding: 8px 14px; border-radius: 6px; font-weight: 600; cursor: pointer; font-size: 14px;">Close</button>
-                </div>
-              </div>
-              ${element.outerHTML}
-              <script>
-                window.addEventListener('load', function() {
-                  setTimeout(function() {
-                    try { window.print(); } catch(e) {}
-                  }, 400);
-                });
-              </script>
-            </body>
-          </html>
-        `;
-        
-        try {
-          const activeCustomer = customers.find(c => c.id === selectedCustomerId);
-          const customerName = activeCustomer ? activeCustomer.legal_name : 'Walk-in_Customer';
-          const savedPath = await dbAdapter.savePDF(htmlContent, customerName, invoiceHeaders.invoice_number, invoiceHeaders.invoice_date, isNoGst, openPdf);
-          if (savedPath) {
-            onNotify(`Invoice PDF saved: ${savedPath}`, "success");
+        const htmlContent = buildInvoicePrintHtml(element.outerHTML, cleanInvNum, isNoGst, true);
+
+        if (dbAdapter.isElectron) {
+          try {
+            const activeCustomer = customers.find(c => c.id === selectedCustomerId);
+            const customerName = activeCustomer ? activeCustomer.legal_name : 'Walk-in_Customer';
+            const savedPath = await dbAdapter.savePDF(htmlContent, customerName, cleanInvNum, invoiceHeaders.invoice_date, isNoGst, openPdf);
+            if (savedPath) {
+              onNotify(`Invoice PDF saved: ${savedPath}`, "success");
+            }
+          } catch (pdfErr) {
+            console.error("PDF generation failed:", pdfErr);
+            onNotify("Failed to auto-save invoice PDF, but invoice is recorded.", "warning");
           }
-        } catch (pdfErr) {
-          console.error("PDF generation failed:", pdfErr);
-          onNotify("Failed to auto-save invoice PDF, but invoice is recorded.", "warning");
+        } else if (openPdf) {
+          if (preOpenedPrintWin && !preOpenedPrintWin.closed) {
+            preOpenedPrintWin.document.open();
+            preOpenedPrintWin.document.write(htmlContent);
+            preOpenedPrintWin.document.close();
+          } else {
+            // Fallback to in-app preview modal if browser blocked popup
+            setPreviewModalInvoice(headerRow);
+          }
         }
+      } else {
+        closePreOpened();
       }
 
-      onNotify("Invoice voucher recorded in local storage!", "success");
-      
-      // Auto-increment sequence for the next bill directly from the saved invoice sequence
-      const nextSeq = incrementSequence(invoiceSeq);
-      const nextFullNum = `INV-${invoiceYear}-${nextSeq}`;
-      setInvoiceSeq(nextSeq);
+      onNotify(
+        isOverwrite
+          ? `Invoice ${cleanInvNum} overwritten & updated successfully!`
+          : `Invoice ${cleanInvNum} saved successfully!`,
+        "success"
+      );
+
+      // Clear edit mode & reset form, then compute next free sequential invoice number from latest DB
+      setEditingInvoiceId(null);
+      onClearEditingInvoice?.();
       setInvoiceHeaders(prev => ({
         ...prev,
-        invoice_number: nextFullNum,
         po_number_override: '',
         po_date_override: '',
         vehicle_number_override: '',
@@ -1068,625 +1027,53 @@ export default function BillingEngine({ onNotify }) {
       setSelectedCustomerId('');
       setSelectedProfileId('');
       setSelectedVehicleId('');
+      setCreditDaysVal('0');
+      setTaxSplitMode('SPLIT');
       setIsCascadingActive(false);
 
-      await loadSetupData();
+      await loadSetupData({ skipAutoNumber: false });
     } catch (err) {
+      closePreOpened();
       console.error(err);
       onNotify("Error writing invoice documents", "error");
     }
   };
 
-  const triggerPrint = () => {
-    if (lineItems.length === 0) {
-      onNotify("No items to print", "error");
-      return;
-    }
-    dbAdapter.print();
-  };
-
   const activeCustomer = customers.find(c => c.id === selectedCustomerId);
   const activeProfile = profiles.find(p => p.id === selectedProfileId);
-  const activeTerms = activeProfile?.specific_terms || company?.terms_and_conditions || '';
-  const hsnSummary = calculateHsnSummary();
-
-  // Renders single copy for Delivery Challan (taxSplitMode === 'NONE')
-  const renderChallanCopy = (copyTitle) => {
-    const totalQty = lineItems.reduce((acc, curr) => acc + (parseFloat(curr.quantity) || 0), 0);
-
-    return (
-      <div style={{
-        display: 'flex',
-        flexDirection: 'column',
-        justifyContent: 'space-between',
-        height: '100%',
-        fontFamily: 'sans-serif',
-        color: '#000',
-        fontSize: '0.67rem',
-        lineHeight: '1.25'
-      }}>
-        <div>
-          {/* Top Title Bar */}
-          <div style={{
-            borderBottom: '1.5px solid #000', 
-            paddingBottom: '4px', 
-            marginBottom: '6px', 
-            display: 'flex', 
-            justifyContent: 'space-between',
-            alignItems: 'center'
-          }}>
-            <div style={{ width: '30%', display: 'flex', alignItems: 'center' }}>
-              {company?.logo_url && (
-                <img src={company.logo_url} alt="Logo" style={{ maxHeight: '28px', objectFit: 'contain' }} />
-              )}
-            </div>
-            <div style={{ width: '40%', textAlign: 'center' }}>
-              <h2 style={{ fontSize: '1rem', fontWeight: '900', margin: 0, letterSpacing: '0.5px', textDecoration: 'underline' }}>
-                DELIVERY CHALLAN
-              </h2>
-            </div>
-            <div style={{ width: '30%', textAlign: 'right', fontSize: '0.62rem', fontWeight: 'bold' }}>
-              <span style={{ border: '1px solid #000', padding: '2px 5px', borderRadius: '3px' }}>
-                {copyTitle}
-              </span>
-            </div>
-          </div>
-
-          {/* 2x2 Header Grid */}
-          <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid #000', marginBottom: '6px', fontSize: '0.67rem' }}>
-            <tbody>
-              <tr>
-                {/* Company Details */}
-                <td style={{ width: '50%', border: '1px solid #000', padding: '5px', verticalAlign: 'top' }}>
-                  <strong style={{ fontSize: '0.8rem', textTransform: 'uppercase', display: 'block' }}>{company?.company_name}</strong>
-                  <div style={{ margin: '1px 0', fontSize: '0.63rem', color: '#222' }}>{company?.registered_address}</div>
-                  <div style={{ fontSize: '0.63rem', color: '#222' }}>Ph: {company?.contact_number} | Email: {company?.email_id}</div>
-                </td>
-                {/* Challan Metadata */}
-                <td style={{ width: '50%', border: '1px solid #000', padding: 0, verticalAlign: 'top' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', height: '100%', fontSize: '0.65rem' }}>
-                    <tbody>
-                      <tr style={{ borderBottom: '1px solid #000' }}>
-                        <td style={{ width: '50%', borderRight: '1px solid #000', padding: '3px 5px' }}>
-                          <span style={{ color: '#555', display: 'block', fontSize: '0.58rem' }}>Challan #:</span>
-                          <strong>{invoiceHeaders.invoice_number}</strong>
-                        </td>
-                        <td style={{ width: '50%', padding: '3px 5px' }}>
-                          <span style={{ color: '#555', display: 'block', fontSize: '0.58rem' }}>Date:</span>
-                          <strong>{invoiceHeaders.invoice_date}</strong>
-                        </td>
-                      </tr>
-                      <tr style={{ borderBottom: '1px solid #000' }}>
-                        <td style={{ width: '50%', borderRight: '1px solid #000', padding: '3px 5px' }}>
-                          <span style={{ color: '#555', display: 'block', fontSize: '0.58rem' }}>Vehicle #:</span>
-                          <strong>{invoiceHeaders.vehicle_number_override || 'N/A'}</strong>
-                        </td>
-                        <td style={{ width: '50%', padding: '3px 5px' }}>
-                          <span style={{ color: '#555', display: 'block', fontSize: '0.58rem' }}>Payment Mode:</span>
-                          <strong>{invoiceHeaders.payment_mode || 'CASH'}</strong>
-                        </td>
-                      </tr>
-                      <tr>
-                        <td style={{ width: '50%', borderRight: '1px solid #000', padding: '3px 5px' }}>
-                          <span style={{ color: '#555', display: 'block', fontSize: '0.58rem' }}>PO Ref:</span>
-                          <strong>{invoiceHeaders.po_number_override || 'N/A'}</strong>
-                        </td>
-                        <td style={{ width: '50%', padding: '3px 5px' }}>
-                          <span style={{ color: '#555', display: 'block', fontSize: '0.58rem' }}>PO Date:</span>
-                          <strong>{invoiceHeaders.po_date_override || 'N/A'}</strong>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </td>
-              </tr>
-              <tr>
-                {/* Consignee / Billed To */}
-                <td style={{ border: '1px solid #000', padding: '5px', verticalAlign: 'top' }}>
-                  <span style={{ fontSize: '0.58rem', color: '#555', fontWeight: 'bold', textTransform: 'uppercase', display: 'block' }}>
-                    Consignee / Billed To:
-                  </span>
-                  <strong style={{ fontSize: '0.78rem', display: 'block' }}>{activeCustomer ? activeCustomer.legal_name : 'N/A'}</strong>
-                  <div style={{ fontSize: '0.63rem', color: '#222' }}>{activeCustomer ? activeCustomer.primary_billing_address : 'N/A'}</div>
-                </td>
-                {/* Shipped To */}
-                <td style={{ border: '1px solid #000', padding: '5px', verticalAlign: 'top' }}>
-                  <span style={{ fontSize: '0.58rem', color: '#555', fontWeight: 'bold', textTransform: 'uppercase', display: 'block' }}>
-                    Shipped / Destination Address:
-                  </span>
-                  <div style={{ fontSize: '0.65rem', fontWeight: 'bold' }}>
-                    {activeProfile ? activeProfile.delivery_address : (activeCustomer ? activeCustomer.primary_billing_address : 'N/A')}
-                  </div>
-                  {activeProfile?.site_incharge_number && (
-                    <div style={{ fontSize: '0.62rem', color: '#444', marginTop: '2px' }}>
-                      Site Contact: <strong>{activeProfile.site_incharge_number}</strong>
-                    </div>
-                  )}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-
-          {/* Core Items Table (Basic rates only) */}
-          <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid #000', marginBottom: '6px', fontSize: '0.67rem' }}>
-            <thead>
-              <tr style={{ background: '#f2f2f2', borderBottom: '1px solid #000' }}>
-                <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'center', width: '6%' }}>#</th>
-                <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'left', width: '48%' }}>Description of Goods</th>
-                <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'center', width: '14%' }}>HSN/SAC</th>
-                <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'right', width: '11%' }}>Qty</th>
-                <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'right', width: '11%' }}>Rate</th>
-                <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'right', width: '11%' }}>Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              {lineItems.map((item, index) => (
-                <tr key={item.id}>
-                  <td style={{ border: '1px solid #000', padding: '3px', textAlign: 'center' }}>{index + 1}</td>
-                  <td style={{ border: '1px solid #000', padding: '3px', fontWeight: '600' }}>{item.product_name_snapshot}</td>
-                  <td style={{ border: '1px solid #000', padding: '3px', textAlign: 'center' }}>{item.hsn_code_snapshot}</td>
-                  <td style={{ border: '1px solid #000', padding: '3px', textAlign: 'right' }}>{item.quantity.toFixed(3)}</td>
-                  <td style={{ border: '1px solid #000', padding: '3px', textAlign: 'right' }}>{item.applied_rate.toFixed(2)}</td>
-                  <td style={{ border: '1px solid #000', padding: '3px', textAlign: 'right' }}>{item.taxable_value.toFixed(2)}</td>
-                </tr>
-              ))}
-
-              {parseFloat(invoiceHeaders.transport_fee) > 0 && (
-                <tr>
-                  <td style={{ border: '1px solid #000', padding: '3px', textAlign: 'center' }}></td>
-                  <td style={{ border: '1px solid #000', padding: '3px', fontWeight: 'bold' }}>Transport Fees</td>
-                  <td style={{ border: '1px solid #000', padding: '3px', textAlign: 'center' }}>9965</td>
-                  <td style={{ border: '1px solid #000', padding: '3px', textAlign: 'right' }}>1.000</td>
-                  <td style={{ border: '1px solid #000', padding: '3px', textAlign: 'right' }}>{parseFloat(invoiceHeaders.transport_fee).toFixed(2)}</td>
-                  <td style={{ border: '1px solid #000', padding: '3px', textAlign: 'right' }}>{parseFloat(invoiceHeaders.transport_fee).toFixed(2)}</td>
-                </tr>
-              )}
-
-              <tr style={{ fontWeight: 'bold', background: '#f2f2f2' }}>
-                <td colSpan={3} style={{ border: '1px solid #000', padding: '4px', textAlign: 'right' }}>Total:</td>
-                <td style={{ border: '1px solid #000', padding: '4px', textAlign: 'right' }}>{totalQty.toFixed(3)}</td>
-                <td style={{ border: '1px solid #000', padding: '4px' }}></td>
-                <td style={{ border: '1px solid #000', padding: '4px', textAlign: 'right' }}>₹{totals.grand_total.toFixed(2)}</td>
-              </tr>
-            </tbody>
-          </table>
-
-          {/* Amount In Words */}
-          <div style={{ border: '1px solid #000', padding: '4px 6px', marginBottom: '6px', fontSize: '0.65rem', display: 'flex', justifyContent: 'space-between' }}>
-            <div>
-              <span>Amount (in words): </span>
-              <strong style={{ textTransform: 'capitalize' }}>{convertNumberToWords(totals.grand_total)}</strong>
-            </div>
-            <div style={{ fontWeight: 'bold', fontStyle: 'italic', marginLeft: '8px' }}>E & O.E</div>
-          </div>
-        </div>
-
-        {/* Challan Footer: Receiver Acknowledgement + Authorised Signatory */}
-        <div>
-          <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid #000', fontSize: '0.65rem' }}>
-            <tbody>
-              <tr>
-                <td style={{ width: '50%', border: '1px solid #000', padding: '6px', verticalAlign: 'top' }}>
-                  <strong style={{ display: 'block', marginBottom: '2px' }}>RECEIVER'S ACKNOWLEDGEMENT:</strong>
-                  <div style={{ color: '#444', fontSize: '0.6rem' }}>Received the goods/materials listed above in good order & sound condition.</div>
-                  <div style={{ height: '35px' }}></div>
-                  <div style={{ borderTop: '1px solid #000', paddingTop: '2px', textAlign: 'center', fontWeight: 'bold' }}>
-                    Receiver's Signature & Date
-                  </div>
-                </td>
-                <td style={{ width: '50%', border: '1px solid #000', padding: '6px', verticalAlign: 'top', textAlign: 'center' }}>
-                  <div style={{ fontWeight: 'bold', textTransform: 'uppercase' }}>For {company?.company_name}</div>
-                  <div style={{ height: '38px' }}></div>
-                  <div style={{ borderTop: '1px solid #000', paddingTop: '2px', fontWeight: 'bold' }}>
-                    Authorised Signatory
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-
-          <div style={{ textAlign: 'center', fontSize: '0.56rem', color: '#666', fontStyle: 'italic', marginTop: '3px' }}>
-            This is a computer generated delivery challan
-          </div>
-        </div>
-      </div>
-    );
-  };
-
-  // Renders full-page Tax Invoice (taxSplitMode !== 'NONE')
-  const renderFullTaxInvoice = (copyTitle) => {
-    const totalQty = lineItems.reduce((acc, curr) => acc + (parseFloat(curr.quantity) || 0), 0);
-
-    return (
-      <div style={{
-        position: 'relative',
-        background: '#fff',
-        color: '#000',
-        padding: '6px',
-        fontFamily: 'sans-serif',
-        fontSize: '0.78rem',
-        lineHeight: '1.3'
-      }}>
-        {/* Top Title Bar */}
-        <div style={{
-          borderBottom: '2px solid #000', 
-          paddingBottom: '6px', 
-          marginBottom: '8px', 
-          display: 'flex', 
-          justifyContent: 'space-between',
-          alignItems: 'flex-end'
-        }}>
-          <div style={{width: '33%', display: 'flex', alignItems: 'center'}}>
-            {company?.logo_url && <img src={company.logo_url} alt="Logo" style={{height: '42px', objectFit: 'contain'}} />}
-          </div>
-          <div style={{width: '33%', textAlign: 'center'}}>
-            <h1 style={{fontSize: '1.35rem', fontWeight: '800', margin: 0, letterSpacing: '1px', textDecoration: 'underline'}}>TAX INVOICE</h1>
-          </div>
-          <div style={{width: '33%', textAlign: 'right', fontSize: '0.72rem', fontWeight: 'bold'}}>
-            <span style={{ border: '1px solid #000', padding: '3px 8px', borderRadius: '4px' }}>
-              {copyTitle}
-            </span>
-          </div>
-        </div>
-
-        {/* 2x2 Header Grid */}
-        <table style={{width: '100%', borderCollapse: 'collapse', border: '1px solid #000', marginBottom: '8px', fontSize: '0.76rem'}}>
-          <tbody>
-            <tr>
-              {/* Company Details */}
-              <td style={{width: '50%', border: '1px solid #000', padding: '8px', verticalAlign: 'top'}}>
-                <h2 style={{fontSize: '1.02rem', fontWeight: 'bold', margin: '0 0 3px 0', textTransform: 'uppercase'}}>{company?.company_name}</h2>
-                <div style={{fontSize: '0.74rem', fontWeight: 'bold', marginBottom: '3px'}}>GSTIN: {company?.gstin}</div>
-                <p style={{margin: '2px 0', lineHeight: '1.3'}}>{company?.registered_address}</p>
-                <p style={{margin: '2px 0', fontWeight: 'bold'}}>Mobile: {company?.contact_number} | Email: {company?.email_id}</p>
-              </td>
-              {/* Invoice Metadata Grid */}
-              <td style={{width: '50%', border: '1px solid #000', padding: 0, verticalAlign: 'top'}}>
-                <table style={{width: '100%', borderCollapse: 'collapse', height: '100%'}}>
-                  <tbody>
-                    <tr style={{borderBottom: '1px solid #000'}}>
-                      <td style={{width: '50%', borderRight: '1px solid #000', padding: '5px 8px'}}>
-                        <span style={{fontSize: '0.65rem', color: '#555', display: 'block'}}>Invoice #:</span>
-                        <strong style={{fontSize: '0.82rem'}}>{invoiceHeaders.invoice_number}</strong>
-                      </td>
-                      <td style={{width: '50%', padding: '5px 8px'}}>
-                        <span style={{fontSize: '0.65rem', color: '#555', display: 'block'}}>Invoice Date:</span>
-                        <strong style={{fontSize: '0.82rem'}}>{invoiceHeaders.invoice_date}</strong>
-                      </td>
-                    </tr>
-                    <tr style={{borderBottom: '1px solid #000'}}>
-                      <td style={{width: '50%', borderRight: '1px solid #000', padding: '5px 8px'}}>
-                        <span style={{fontSize: '0.65rem', color: '#555', display: 'block'}}>Place of Supply:</span>
-                        <strong style={{fontSize: '0.82rem'}}>{(company?.gstin && company.gstin.substring(0, 2)) || '29'}-KARNATAKA</strong>
-                      </td>
-                      <td style={{width: '50%', padding: '5px 8px'}}>
-                        <span style={{fontSize: '0.65rem', color: '#555', display: 'block'}}>Due Date:</span>
-                        <strong style={{fontSize: '0.82rem'}}>{invoiceHeaders.invoice_date}</strong>
-                      </td>
-                    </tr>
-                    <tr>
-                      <td colSpan="2" style={{padding: '5px 8px'}}>
-                        <span style={{fontSize: '0.65rem', color: '#555', display: 'block'}}>Shipping Destination Address:</span>
-                        <p style={{margin: '2px 0', lineHeight: '1.3', fontWeight: 'bold'}}>{activeProfile ? activeProfile.delivery_address : (activeCustomer ? activeCustomer.primary_billing_address : 'N/A')}</p>
-                        {activeProfile && activeProfile.site_incharge_number && (
-                          <span style={{fontSize: '0.7rem'}}>Site Incharge Ph: <strong>{activeProfile.site_incharge_number}</strong></span>
-                        )}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </td>
-            </tr>
-            <tr>
-              {/* Billing Address */}
-              <td style={{border: '1px solid #000', padding: '8px', verticalAlign: 'top'}}>
-                <span style={{fontSize: '0.65rem', color: '#555', textTransform: 'uppercase', fontWeight: 'bold', display: 'block'}}>Consignee / Billed To:</span>
-                <h4 style={{fontSize: '0.92rem', fontWeight: 'bold', margin: '3px 0'}}>{activeCustomer ? activeCustomer.legal_name : 'N/A'}</h4>
-                <p style={{margin: '2px 0', lineHeight: '1.3'}}>{activeCustomer ? activeCustomer.primary_billing_address : 'N/A'}</p>
-                <p style={{margin: '3px 0 0 0', fontWeight: 'bold'}}>GSTIN: {activeCustomer ? activeCustomer.customer_gstin : 'N/A'}</p>
-              </td>
-              {/* PO / Transit Info */}
-              <td style={{border: '1px solid #000', padding: '8px', verticalAlign: 'top'}}>
-                <span style={{fontSize: '0.65rem', color: '#555', textTransform: 'uppercase', fontWeight: 'bold', display: 'block'}}>PO & Transport Details:</span>
-                <table style={{width: '100%', marginTop: '4px', fontSize: '0.74rem'}}>
-                  <tbody>
-                    <tr>
-                      <td style={{padding: '2px 0', color: '#444'}}>PO Number:</td>
-                      <td style={{padding: '2px 0', fontWeight: 'bold'}}>{invoiceHeaders.po_number_override || 'N/A'}</td>
-                    </tr>
-                    <tr>
-                      <td style={{padding: '2px 0', color: '#444'}}>PO Date:</td>
-                      <td style={{padding: '2px 0', fontWeight: 'bold'}}>{invoiceHeaders.po_date_override || 'N/A'}</td>
-                    </tr>
-                    <tr>
-                      <td style={{padding: '2px 0', color: '#444'}}>Transit Truck:</td>
-                      <td style={{padding: '2px 0', fontWeight: 'bold', textTransform: 'uppercase'}}>{invoiceHeaders.vehicle_number_override || 'N/A'}</td>
-                    </tr>
-                    <tr>
-                      <td style={{padding: '2px 0', color: '#444'}}>Payment Details:</td>
-                      <td style={{padding: '2px 0', fontWeight: 'bold', textTransform: 'uppercase'}}>{invoiceHeaders.payment_mode || 'CASH'}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-
-        {/* Core Items Table */}
-        <table style={{
-          width: '100%', 
-          borderCollapse: 'collapse', 
-          border: '1px solid #000', 
-          marginBottom: '8px', 
-          fontSize: '0.75rem'
-        }}>
-          <thead>
-            <tr style={{background: '#f2f2f2', borderBottom: '1px solid #000'}}>
-              <th style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'center', width: '5%'}}>#</th>
-              <th style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'left', width: '38%'}}>Item Description</th>
-              <th style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'center', width: '12%'}}>HSN/SAC</th>
-              <th style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'center', width: '8%'}}>Tax</th>
-              <th style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'right', width: '10%'}}>Qty</th>
-              <th style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'right', width: '10%'}}>Rate/Item</th>
-              <th style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'center', width: '7%'}}>Per</th>
-              <th style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'right', width: '10%'}}>Amount</th>
-            </tr>
-          </thead>
-          <tbody>
-            {lineItems.map((item, index) => (
-              <tr key={item.id}>
-                <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'center'}}>{index + 1}</td>
-                <td style={{border: '1px solid #000', padding: '4px 6px', fontWeight: 'bold'}}>{item.product_name_snapshot}</td>
-                <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'center'}}>{item.hsn_code_snapshot}</td>
-                <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'center'}}>{item.gst_percentage_snapshot}%</td>
-                <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'right'}}>{item.quantity.toFixed(3)}</td>
-                <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'right'}}>{item.applied_rate.toFixed(2)}</td>
-                <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'center'}}>NOS</td>
-                <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'right'}}>{item.taxable_value.toFixed(2)}</td>
-              </tr>
-            ))}
-
-            {parseFloat(invoiceHeaders.transport_fee) > 0 && (
-              <tr>
-                <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'center'}}></td>
-                <td style={{border: '1px solid #000', padding: '4px 6px', fontWeight: 'bold'}}>Transport Fees</td>
-                <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'center'}}>9965</td>
-                <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'center'}}>{invoiceHeaders.transport_gst_rate}%</td>
-                <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'right'}}>1.000</td>
-                <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'right'}}>{parseFloat(invoiceHeaders.transport_fee).toFixed(2)}</td>
-                <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'center'}}>NOS</td>
-                <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'right'}}>{parseFloat(invoiceHeaders.transport_fee).toFixed(2)}</td>
-              </tr>
-            )}
-
-            {/* Taxable Amount Summary Row */}
-            <tr>
-              <td colSpan="5" style={{border: '1px solid #000', padding: '4px 6px'}}></td>
-              <td colSpan="2" style={{border: '1px solid #000', padding: '4px 6px', fontWeight: 'bold'}}>Taxable Amount</td>
-              <td style={{border: '1px solid #000', padding: '4px 6px', textAlign: 'right', fontWeight: 'bold'}}>₹{totals.taxable_amount_total.toFixed(2)}</td>
-            </tr>
-
-            {/* Taxes rows */}
-            {totals.isIntraState ? (
-              <>
-                <tr>
-                  <td colSpan="5" style={{border: '1px solid #000', padding: '3px 6px'}}></td>
-                  <td colSpan="2" style={{border: '1px solid #000', padding: '3px 6px'}}>CGST</td>
-                  <td style={{border: '1px solid #000', padding: '3px 6px', textAlign: 'right'}}>₹{totals.cgst_total.toFixed(2)}</td>
-                </tr>
-                <tr>
-                  <td colSpan="5" style={{border: '1px solid #000', padding: '3px 6px'}}></td>
-                  <td colSpan="2" style={{border: '1px solid #000', padding: '3px 6px'}}>SGST</td>
-                  <td style={{border: '1px solid #000', padding: '3px 6px', textAlign: 'right'}}>₹{totals.sgst_total.toFixed(2)}</td>
-                </tr>
-              </>
-            ) : (
-              <tr>
-                <td colSpan="5" style={{border: '1px solid #000', padding: '3px 6px'}}></td>
-                <td colSpan="2" style={{border: '1px solid #000', padding: '3px 6px'}}>IGST</td>
-                <td style={{border: '1px solid #000', padding: '3px 6px', textAlign: 'right'}}>₹{totals.igst_total.toFixed(2)}</td>
-              </tr>
-            )}
-
-            {/* Bold Total Row */}
-            <tr style={{fontWeight: 'bold', background: '#f2f2f2'}}>
-              <td colSpan="4" style={{border: '1px solid #000', padding: '5px 6px', textAlign: 'right'}}>Total</td>
-              <td style={{border: '1px solid #000', padding: '5px 6px', textAlign: 'right'}}>
-                {totalQty.toFixed(3)}
-              </td>
-              <td colSpan="2" style={{border: '1px solid #000', padding: '5px 6px'}}></td>
-              <td style={{border: '1px solid #000', padding: '5px 6px', textAlign: 'right'}}>₹{totals.grand_total.toFixed(2)}</td>
-            </tr>
-          </tbody>
-        </table>
-
-        {/* Amount in words block */}
-        <div style={{
-          border: '1px solid #000',
-          padding: '5px 8px',
-          marginBottom: '8px',
-          fontSize: '0.74rem',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center'
-        }}>
-          <div>
-            <span>Amount Chargeable (in words):</span>
-            <strong style={{marginLeft: '6px', textTransform: 'capitalize'}}>{convertNumberToWords(totals.grand_total)}</strong>
-          </div>
-          <div style={{fontStyle: 'italic', fontWeight: 'bold'}}>E & O.E</div>
-        </div>
-
-        {/* HSN Tax breakdown Block */}
-        {hsnSummary.length > 0 && (
-          <div style={{ marginBottom: '8px' }}>
-            <table style={{
-              width: '100%', 
-              borderCollapse: 'collapse', 
-              border: '1px solid #000', 
-              fontSize: '0.68rem'
-            }}>
-              <thead>
-                <tr style={{background: '#f2f2f2', borderBottom: '1px solid #000'}}>
-                  <th rowSpan="2" style={{border: '1px solid #000', padding: '3px'}}>HSN/SAC</th>
-                  <th rowSpan="2" style={{border: '1px solid #000', padding: '3px', textAlign: 'right'}}>Taxable Value</th>
-                  {totals.isIntraState ? (
-                    <>
-                      <th colSpan="2" style={{border: '1px solid #000', padding: '3px', textAlign: 'center'}}>Central Tax</th>
-                      <th colSpan="2" style={{border: '1px solid #000', padding: '3px', textAlign: 'center'}}>State Tax</th>
-                    </>
-                  ) : (
-                    <th colSpan="2" style={{border: '1px solid #000', padding: '3px', textAlign: 'center'}}>Integrated Tax</th>
-                  )}
-                  <th rowSpan="2" style={{border: '1px solid #000', padding: '3px', textAlign: 'right'}}>Total Tax Amount</th>
-                </tr>
-                <tr style={{background: '#f2f2f2', borderBottom: '1px solid #000'}}>
-                  {totals.isIntraState ? (
-                    <>
-                      <th style={{border: '1px solid #000', padding: '2px', textAlign: 'center'}}>Rate</th>
-                      <th style={{border: '1px solid #000', padding: '2px', textAlign: 'right'}}>Amount</th>
-                      <th style={{border: '1px solid #000', padding: '2px', textAlign: 'center'}}>Rate</th>
-                      <th style={{border: '1px solid #000', padding: '2px', textAlign: 'right'}}>Amount</th>
-                    </>
-                  ) : (
-                    <>
-                      <th style={{border: '1px solid #000', padding: '2px', textAlign: 'center'}}>Rate</th>
-                      <th style={{border: '1px solid #000', padding: '2px', textAlign: 'right'}}>Amount</th>
-                    </>
-                  )}
-                </tr>
-              </thead>
-              <tbody>
-                {hsnSummary.map(row => (
-                  <tr key={row.hsn}>
-                    <td style={{border: '1px solid #000', padding: '3px', textAlign: 'center', fontWeight: 'bold'}}>{row.hsn}</td>
-                    <td style={{border: '1px solid #000', padding: '3px', textAlign: 'right'}}>{row.taxable_value.toFixed(2)}</td>
-                    {totals.isIntraState ? (
-                      <>
-                        <td style={{border: '1px solid #000', padding: '3px', textAlign: 'center'}}>{row.cgst_rate}%</td>
-                        <td style={{border: '1px solid #000', padding: '3px', textAlign: 'right'}}>{row.cgst_amount.toFixed(2)}</td>
-                        <td style={{border: '1px solid #000', padding: '3px', textAlign: 'center'}}>{row.sgst_rate}%</td>
-                        <td style={{border: '1px solid #000', padding: '3px', textAlign: 'right'}}>{row.sgst_amount.toFixed(2)}</td>
-                      </>
-                    ) : (
-                      <>
-                        <td style={{border: '1px solid #000', padding: '3px', textAlign: 'center'}}>{row.igst_rate}%</td>
-                        <td style={{border: '1px solid #000', padding: '3px', textAlign: 'right'}}>{row.igst_amount.toFixed(2)}</td>
-                      </>
-                    )}
-                    <td style={{border: '1px solid #000', padding: '3px', textAlign: 'right', fontWeight: 'bold'}}>{row.total_tax.toFixed(2)}</td>
-                  </tr>
-                ))}
-                <tr style={{fontWeight: 'bold', background: '#f2f2f2'}}>
-                  <td style={{border: '1px solid #000', padding: '3px', textAlign: 'center'}}>Total</td>
-                  <td style={{border: '1px solid #000', padding: '3px', textAlign: 'right'}}>{totals.taxable_amount_total.toFixed(2)}</td>
-                  {totals.isIntraState ? (
-                    <>
-                      <td style={{border: '1px solid #000', padding: '3px'}}></td>
-                      <td style={{border: '1px solid #000', padding: '3px', textAlign: 'right'}}>{totals.cgst_total.toFixed(2)}</td>
-                      <td style={{border: '1px solid #000', padding: '3px'}}></td>
-                      <td style={{border: '1px solid #000', padding: '3px', textAlign: 'right'}}>{totals.sgst_total.toFixed(2)}</td>
-                    </>
-                  ) : (
-                    <>
-                      <td style={{border: '1px solid #000', padding: '3px'}}></td>
-                      <td style={{border: '1px solid #000', padding: '3px', textAlign: 'right'}}>{totals.igst_total.toFixed(2)}</td>
-                    </>
-                  )}
-                  <td style={{border: '1px solid #000', padding: '3px', textAlign: 'right'}}>{(totals.cgst_total + totals.sgst_total + totals.igst_total).toFixed(2)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        )}
-
-        {/* Bottom details: Bank, UPI QR, and Signature */}
-        <table style={{width: '100%', borderCollapse: 'collapse', border: '1px solid #000', marginBottom: '8px', fontSize: '0.74rem'}}>
-          <tbody>
-            <tr>
-              {/* Bank Details */}
-              <td style={{width: company?.upi_qr_code_url ? '40%' : '60%', border: '1px solid #000', padding: '8px', verticalAlign: 'top'}}>
-                <strong style={{textTransform: 'uppercase', display: 'block', borderBottom: '1px solid #000', paddingBottom: '2px', marginBottom: '4px'}}>Bank Details:</strong>
-                <div style={{lineHeight: '1.35'}}>
-                  <div>Bank: <strong>{company?.bank_name}</strong></div>
-                  <div>Account #: <strong>{company?.bank_account_number}</strong></div>
-                  <div>IFSC: <strong>{company?.bank_ifsc_code}</strong></div>
-                  <div>Branch: <strong>{company?.bank_branch}</strong></div>
-                </div>
-              </td>
-              {/* UPI QR Code */}
-              {company?.upi_qr_code_url && (
-                <td style={{width: '22%', border: '1px solid #000', padding: '6px', verticalAlign: 'top', textAlign: 'center'}}>
-                  <strong style={{textTransform: 'uppercase', display: 'block', borderBottom: '1px solid #000', paddingBottom: '2px', marginBottom: '4px', fontSize: '0.68rem'}}>Pay using UPI:</strong>
-                  <div style={{marginTop: '2px'}}>
-                    <img 
-                      src={company.upi_qr_code_url} 
-                      alt="UPI QR Code" 
-                      style={{width: '65px', height: '65px', border: '1px solid #ddd', borderRadius: '4px', padding: '2px', background: '#fff'}} 
-                    />
-                  </div>
-                </td>
-              )}
-              {/* Signature / Stamp area */}
-              <td style={{width: company?.upi_qr_code_url ? '38%' : '40%', border: '1px solid #000', padding: '8px', verticalAlign: 'top', position: 'relative', height: '95px', textAlign: 'center'}}>
-                <span style={{fontSize: '0.72rem', fontWeight: 'bold', display: 'block', textAlign: 'center', textTransform: 'uppercase', marginBottom: '6px'}}>For {company?.company_name}</span>
-                <div style={{height: '42px'}}></div>
-                <span style={{
-                  fontSize: '0.72rem', 
-                  fontWeight: 'bold', 
-                  position: 'absolute', 
-                  bottom: '6px', 
-                  left: '8px', 
-                  right: '8px',
-                  textAlign: 'center',
-                  display: 'block',
-                  borderTop: '1px solid #000',
-                  paddingTop: '3px'
-                }}>Authorised Signatory</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-
-        {/* Notes & T&C layout */}
-        <table style={{width: '100%', borderCollapse: 'collapse', border: '1px solid #000', fontSize: '0.7rem'}}>
-          <tbody>
-            <tr>
-              {/* Notes */}
-              <td style={{width: '45%', border: '1px solid #000', padding: '6px', verticalAlign: 'top'}}>
-                <strong style={{display: 'block', marginBottom: '3px'}}>Notes:</strong>
-                <p style={{margin: 0}}>Thank you for your business.</p>
-              </td>
-              {/* Terms and Conditions */}
-              <td style={{width: '55%', border: '1px solid #000', padding: '6px', verticalAlign: 'top'}}>
-                <strong style={{display: 'block', marginBottom: '3px'}}>Terms and Conditions:</strong>
-                <ol style={{margin: 0, paddingLeft: '14px', lineHeight: '1.25'}}>
-                  {activeTerms.split('\n').filter(t => t.trim()).map((term, index) => (
-                    <li key={index} style={{marginBottom: '2px'}}>{term}</li>
-                  ))}
-                </ol>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-
-        {/* Footnote */}
-        <div style={{
-          textAlign: 'center', 
-          marginTop: '6px', 
-          fontSize: '0.62rem', 
-          color: '#555',
-          fontStyle: 'italic'
-        }}>
-          This is a computer generated invoice and does not require a physical signature.
-        </div>
-      </div>
-    );
-  };
 
   return (
     <div style={{maxWidth: '1200px', margin: '0 auto'}}>
+
+      {/* Active Edit Mode Banner */}
+      {editingInvoiceId && (
+        <div style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '12px',
+          flexWrap: 'wrap',
+          padding: '12px 16px',
+          marginBottom: '16px',
+          background: 'rgba(245, 158, 11, 0.12)',
+          border: '1.5px solid #f59e0b',
+          borderRadius: '10px',
+          color: 'var(--text-primary)'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: '700', fontSize: '0.9rem' }}>
+            <Edit3 size={18} color="#d97706" />
+            <span>Editing Existing Invoice: <strong style={{ color: '#b45309' }}>{invoiceHeaders.invoice_number}</strong> (Saving will overwrite & update this bill)</span>
+          </div>
+          <button
+            type="button"
+            onClick={cancelEditingInvoice}
+            className="btn btn-secondary"
+            style={{ padding: '6px 12px', fontSize: '0.8rem', fontWeight: '700', border: '1px solid var(--border-color)' }}
+          >
+            Cancel Edit / New Bill
+          </button>
+        </div>
+      )}
       
       {/* Configuration Header Inputs */}
       <div className="form-section">
@@ -1751,6 +1138,42 @@ export default function BillingEngine({ onNotify }) {
             <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
               Full: <strong style={{ color: 'var(--accent)' }}>{invoiceHeaders.invoice_number}</strong>
             </div>
+            {matchingExistingInvoice && (
+              <div style={{
+                marginTop: '6px',
+                padding: '6px 8px',
+                background: '#fef3c7',
+                border: '1px solid #f59e0b',
+                borderRadius: '6px',
+                fontSize: '0.74rem',
+                color: '#92400e',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+                flexWrap: 'wrap'
+              }}>
+                <span>
+                  ⚠️ Already exists ({customers.find(c => c.id === matchingExistingInvoice.customer_id)?.legal_name || 'Customer'}, ₹{parseFloat(matchingExistingInvoice.grand_total || 0).toFixed(2)}). Saving will overwrite.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => loadInvoiceForEditing(matchingExistingInvoice)}
+                  style={{
+                    background: '#d97706',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: '4px',
+                    padding: '3px 8px',
+                    fontSize: '0.72rem',
+                    fontWeight: '700',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Load Existing
+                </button>
+              </div>
+            )}
           </div>
           <div className="form-group">
             <label>Invoice Date *</label>
@@ -2123,7 +1546,7 @@ export default function BillingEngine({ onNotify }) {
                   fontSize: '0.82rem',
                   transition: 'all 0.2s'
                 }}
-                onClick={() => setTaxSplitMode('SPLIT')}
+                onClick={() => handleTaxSplitModeChange('SPLIT')}
                 title="Tax Invoice with Intra-State CGST & SGST"
               >
                 CGST & SGST
@@ -2142,7 +1565,7 @@ export default function BillingEngine({ onNotify }) {
                   fontSize: '0.82rem',
                   transition: 'all 0.2s'
                 }}
-                onClick={() => setTaxSplitMode('IGST')}
+                onClick={() => handleTaxSplitModeChange('IGST')}
                 title="Tax Invoice with Inter-State IGST"
               >
                 IGST
@@ -2159,7 +1582,7 @@ export default function BillingEngine({ onNotify }) {
                   fontSize: '0.82rem',
                   transition: 'all 0.2s'
                 }}
-                onClick={() => setTaxSplitMode('NONE')}
+                onClick={() => handleTaxSplitModeChange('NONE')}
                 title="Delivery Challan mode - Basic rates only, no GST, no bank/terms, landscape single-sheet"
               >
                 No GST (Challan)
@@ -2453,7 +1876,7 @@ export default function BillingEngine({ onNotify }) {
             }}
             title="Save and record invoice into database without opening PDF"
           >
-            <Save size={18} /> Save Invoice
+            <Save size={18} /> {editingInvoiceId || matchingExistingInvoice ? 'Overwrite & Save Invoice' : 'Save Invoice'}
           </button>
 
           <button 
@@ -2472,7 +1895,7 @@ export default function BillingEngine({ onNotify }) {
             }}
             title="Save invoice and open PDF to print"
           >
-            <Printer size={18} /> Save & Open PDF
+            <Printer size={18} /> {editingInvoiceId || matchingExistingInvoice ? 'Overwrite & Open PDF' : 'Save & Open PDF'}
           </button>
         </div>
       </div>
@@ -2492,128 +1915,31 @@ export default function BillingEngine({ onNotify }) {
           @media print {
             @page {
               size: A4 portrait !important;
-              margin: 6mm 8mm !important;
+              margin: 4mm 6mm !important;
             }
           }
         `}</style>
       )}
 
-      {/* STATUTORY DELIVERY CHALLAN: 1 SHEET LANDSCAPE SIDE-BY-SIDE */}
-      {lineItems.length > 0 && company && taxSplitMode === 'NONE' && (
-        <div style={{ marginTop: '40px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-            <h3 style={{ fontSize: '1.05rem', fontWeight: '700', color: 'var(--text-primary)', margin: 0 }}>
-              Landscape Side-by-Side Preview (Delivery Challan)
-            </h3>
-            <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-              1 Sheet (Landscape): Left = Original for Recipient | Right = Duplicate Copy
-            </span>
-          </div>
+      {/* STATUTORY DELIVERY CHALLAN / TAX INVOICE LIVE PREVIEW */}
+      <InvoiceDocument
+        ref={invoiceRef}
+        company={company}
+        customer={activeCustomer}
+        profile={activeProfile}
+        invoiceHeaders={invoiceHeaders}
+        lineItems={lineItems}
+        taxSplitMode={taxSplitMode}
+        showHeaderLabels={true}
+      />
 
-          <div 
-            ref={invoiceRef} 
-            className="invoice-landscape-container" 
-            style={{
-              display: 'flex',
-              flexDirection: 'row',
-              width: '100%',
-              background: '#fff',
-              color: '#000',
-              padding: '12px',
-              boxSizing: 'border-box',
-              gap: '14px',
-              border: '2px solid #000',
-              boxShadow: '0 8px 30px rgba(0,0,0,0.15)',
-              borderRadius: '6px'
-            }}
-          >
-            {/* Left Copy: Original */}
-            <div style={{ flex: 1, borderRight: '1.5px dashed #777', paddingRight: '14px', boxSizing: 'border-box' }}>
-              {renderChallanCopy("ORIGINAL FOR RECIPIENT")}
-            </div>
-
-            {/* Right Copy: Duplicate */}
-            <div style={{ flex: 1, paddingLeft: '4px', boxSizing: 'border-box' }}>
-              {renderChallanCopy("DUPLICATE COPY")}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* STATUTORY TAX INVOICE: 2 SEPARATE FULL A4 PORTRAIT PAGES */}
-      {lineItems.length > 0 && company && taxSplitMode !== 'NONE' && (
-        <div style={{ marginTop: '40px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-            <h3 style={{ fontSize: '1.05rem', fontWeight: '700', color: 'var(--text-primary)', margin: 0 }}>
-              A4 Portrait Print Preview (Tax Invoice - 2 Full Pages)
-            </h3>
-            <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-              2 Separate Full Pages: Page 1 = Original for Recipient | Page 2 = Duplicate Copy
-            </span>
-          </div>
-
-          <div ref={invoiceRef} className="invoice-portrait-container">
-            {/* Page 1: Original */}
-            <div 
-              className="invoice-portrait-page" 
-              style={{
-                background: '#fff',
-                color: '#000',
-                padding: lineItems.length > 5 ? '12px' : '18px',
-                border: '2px solid #000',
-                boxShadow: '0 8px 30px rgba(0,0,0,0.15)',
-                borderRadius: '6px',
-                marginBottom: '20px'
-              }}
-            >
-              {renderFullTaxInvoice("ORIGINAL FOR RECIPIENT")}
-            </div>
-
-            {/* Visual separator in App UI between Page 1 and Page 2 */}
-            <div 
-              className="invoice-page-separator" 
-              style={{
-                textAlign: 'center',
-                margin: '25px 0',
-                position: 'relative',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center'
-              }}
-            >
-              <div style={{ height: '1px', background: 'var(--border-color)', width: '100%', position: 'absolute' }}></div>
-              <span style={{
-                background: 'var(--bg-secondary)',
-                border: '1px solid var(--border-color)',
-                borderRadius: '20px',
-                padding: '5px 20px',
-                fontSize: '0.8rem',
-                fontWeight: '700',
-                color: 'var(--text-secondary)',
-                position: 'relative',
-                zIndex: 1,
-                letterSpacing: '0.5px'
-              }}>
-                PAGE 2: DUPLICATE COPY (FULL PAGE)
-              </span>
-            </div>
-
-            {/* Page 2: Duplicate */}
-            <div 
-              className="invoice-portrait-page" 
-              style={{
-                background: '#fff',
-                color: '#000',
-                padding: lineItems.length > 5 ? '12px' : '18px',
-                border: '2px solid #000',
-                boxShadow: '0 8px 30px rgba(0,0,0,0.15)',
-                borderRadius: '6px'
-              }}
-            >
-              {renderFullTaxInvoice("DUPLICATE COPY")}
-            </div>
-          </div>
-        </div>
+      {/* Fallback Preview Modal (if web browser popup blocker stopped auto-open after async save) */}
+      {previewModalInvoice && (
+        <InvoicePreviewModal
+          invoice={previewModalInvoice}
+          onClose={() => setPreviewModalInvoice(null)}
+          onNotify={onNotify}
+        />
       )}
 
       {/* QUICK ADD CUSTOMER MODAL DIALOG */}

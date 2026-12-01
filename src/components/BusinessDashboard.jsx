@@ -24,8 +24,10 @@ import {
   Boxes,
   Users,
   Coins,
-  ChevronDown
+  ChevronDown,
+  Eye
 } from 'lucide-react';
+import InvoicePreviewModal from './InvoicePreviewModal';
 
 // Format INR Currency
 function formatINR(val) {
@@ -148,9 +150,10 @@ function getWeekRange(dateStr) {
   };
 }
 
-export default function BusinessDashboard({ onNotify, onNavigate }) {
+export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice }) {
   // Navigation section: 'sales' | 'production' | 'expenditures' | 'purchases' | 'monthly_report'
   const [activeSection, setActiveSection] = useState('sales');
+  const [previewInvoice, setPreviewInvoice] = useState(null);
 
   // Master Data States
   const [invoices, setInvoices] = useState([]);
@@ -1439,6 +1442,50 @@ export default function BusinessDashboard({ onNotify, onNavigate }) {
                           <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
                             {inv.payment_mode || 'Cash'}
                           </div>
+                          <div style={{ display: 'flex', gap: '6px', marginTop: '4px' }}>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewInvoice(inv)}
+                              style={{
+                                background: 'rgba(59, 130, 246, 0.1)',
+                                border: '1px solid rgba(59, 130, 246, 0.3)',
+                                color: '#2563eb',
+                                padding: '2px 7px',
+                                fontSize: '0.7rem',
+                                fontWeight: '700',
+                                borderRadius: '4px',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '3px'
+                              }}
+                              title="View / Print Invoice PDF"
+                            >
+                              <Eye size={11} /> PDF
+                            </button>
+                            {onEditInvoice && (
+                              <button
+                                type="button"
+                                onClick={() => onEditInvoice(inv)}
+                                style={{
+                                  background: 'var(--bg-tertiary)',
+                                  border: '1px solid var(--border-color)',
+                                  color: 'var(--text-secondary)',
+                                  padding: '2px 7px',
+                                  fontSize: '0.7rem',
+                                  fontWeight: '700',
+                                  borderRadius: '4px',
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '3px'
+                                }}
+                                title="Edit Invoice"
+                              >
+                                <Edit3 size={11} /> Edit
+                              </button>
+                            )}
+                          </div>
                         </td>
 
                         <td>
@@ -2348,6 +2395,16 @@ export default function BusinessDashboard({ onNotify, onNavigate }) {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Dynamic Invoice PDF / Print Preview Modal */}
+      {previewInvoice && (
+        <InvoicePreviewModal
+          invoice={previewInvoice}
+          onClose={() => setPreviewInvoice(null)}
+          onEdit={onEditInvoice}
+          onNotify={onNotify}
+        />
       )}
 
     </div>

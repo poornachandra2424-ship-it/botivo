@@ -315,15 +315,17 @@ export const dbAdapter = {
     } else {
       if (openPdf) {
         try {
-          const blob = new Blob([htmlContent], { type: 'text/html' });
-          const url = URL.createObjectURL(blob);
-          const printWindow = window.open(url, '_blank');
-          if (!printWindow) {
-            window.print();
+          const printWindow = window.open('', '_blank');
+          if (printWindow) {
+            printWindow.document.open();
+            printWindow.document.write(htmlContent);
+            printWindow.document.close();
+            return { webOpened: true };
           }
+          return { webPopupBlocked: true };
         } catch (e) {
           console.error("Web print open failed:", e);
-          window.print();
+          return { webPopupBlocked: true };
         }
       }
       return null;

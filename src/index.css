@@ -1359,13 +1359,17 @@ tbody tr:hover {
 
   .invoice-portrait-page {
     box-shadow: none !important;
-    padding: 8px !important;
-    margin: 0 0 10px 0 !important;
+    padding: 6px 8px !important;
+    margin: 0 !important;
     width: 100% !important;
+    min-width: 0 !important;
     box-sizing: border-box !important;
     background: #fff !important;
     color: #000 !important;
     border: 1.5px solid #000 !important;
+    border-radius: 0 !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
     page-break-after: always !important;
     break-after: page !important;
   }

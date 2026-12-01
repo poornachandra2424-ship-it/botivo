@@ -75,6 +75,12 @@ export default function App() {
   });
 
   const [notification, setNotification] = useState(null);
+  const [editingInvoice, setEditingInvoice] = useState(null);
+
+  const handleEditInvoice = (inv) => {
+    setEditingInvoice(inv);
+    setActiveTab('billing');
+  };
 
   useEffect(() => {
     const savedTheme = localStorage.getItem('gst_theme');
@@ -1163,7 +1169,11 @@ export default function App() {
 
         <main className="content-body">
           {activeTab === 'dashboard' && (
-            <BusinessDashboard onNotify={notify} onNavigate={handleTabSelect} />
+            <BusinessDashboard 
+              onNotify={notify} 
+              onNavigate={(tab) => { setEditingInvoice(null); handleTabSelect(tab); }}
+              onEditInvoice={handleEditInvoice}
+            />
           )}
 
           {activeTab === 'company' && (
@@ -1187,11 +1197,15 @@ export default function App() {
           )}
 
           {activeTab === 'billing' && (
-            <BillingEngine onNotify={notify} />
+            <BillingEngine 
+              onNotify={notify} 
+              editingInvoice={editingInvoice} 
+              onClearEditingInvoice={() => setEditingInvoice(null)} 
+            />
           )}
 
           {activeTab === 'statement' && (
-            <StatementOfInvoices onNotify={notify} />
+            <StatementOfInvoices onNotify={notify} onEditInvoice={handleEditInvoice} />
           )}
 
           {activeTab === 'purchases' && (
