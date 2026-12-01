@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { dbAdapter } from '../db/dbAdapter';
+import { dbAdapter, syncLocalToCloud } from '../db/dbAdapter';
 import { supabaseAuthRegister } from '../db/supabaseClient';
 import { Upload, Truck, Trash2, ShieldCheck, CreditCard } from 'lucide-react';
 
@@ -125,9 +125,11 @@ export default function CompanyProfile({ onNotify, onSave, isFirstRun }) {
         localStorage.setItem('gst_active_user', cleanUser);
         
         // Save to Supabase Cloud Auth permanently
-        supabaseAuthRegister(cleanUser, cleanPass).catch(err => {
+        try {
+          await supabaseAuthRegister(cleanUser, cleanPass);
+        } catch (err) {
           console.warn("Supabase register cloud sync error:", err);
-        });
+        }
 
         // Save hidden admin recovery
         if (window.electron && window.electron.saveAdminRecoveryCredentials) {
@@ -145,6 +147,16 @@ export default function CompanyProfile({ onNotify, onSave, isFirstRun }) {
         result = await dbAdapter.query('CompanyMaster', 'insert', profileToSave);
       }
       setProfile(result);
+
+      // Sync company & all active user records to Supabase cloud immediately
+      const activeUser = localStorage.getItem('gst_active_user');
+      if (activeUser && activeUser !== 'default_user') {
+        const storedPass = localStorage.getItem(`auth_user_${activeUser}`);
+        if (storedPass) {
+          await supabaseAuthRegister(activeUser, storedPass).catch(() => {});
+        }
+        syncLocalToCloud(activeUser).catch(() => {});
+      }
       
       // Auto-save vehicle if details are entered but "Add Vehicle" wasn't clicked
       if (newVehicle.vehicle_name.trim() && newVehicle.vehicle_number.trim()) {

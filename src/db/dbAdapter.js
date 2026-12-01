@@ -1,7 +1,9 @@
 import { 
   supabaseUpsertRecord, 
+  supabaseBatchUpsertRecords,
   supabaseDeleteRecord, 
   supabaseDownloadAllUserData,
+  supabaseAuthRegister,
   isSupabaseConfigured 
 } from './supabaseClient';
 
@@ -352,10 +354,12 @@ export const dbAdapter = {
 
 export async function syncLocalToCloud(username) {
   try {
+    if (!username || username === 'default_user') return { success: false, count: 0 };
     const cleanUser = username.trim().toLowerCase();
     const prefix = `gst_db_${cleanUser}_`;
     const tableNames = Object.keys(seedData);
-    
+    const batch = [];
+
     for (const tbl of tableNames) {
       const raw = localStorage.getItem(prefix + tbl);
       if (raw) {
@@ -364,7 +368,7 @@ export async function syncLocalToCloud(username) {
           if (Array.isArray(items)) {
             for (const item of items) {
               if (item && item.id) {
-                supabaseUpsertRecord(cleanUser, tbl, item.id, item);
+                batch.push({ tableName: tbl, recordId: item.id, data: item });
               }
             }
           }
@@ -373,7 +377,41 @@ export async function syncLocalToCloud(username) {
         }
       }
     }
+
+    if (batch.length > 0) {
+      const ok = await supabaseBatchUpsertRecords(cleanUser, batch);
+      return { success: ok, count: batch.length };
+    }
+    return { success: true, count: 0 };
   } catch (err) {
     console.error("Local to cloud sync failed:", err);
+    return { success: false, count: 0 };
+  }
+}
+
+export async function syncAllLocalAccountsToCloud() {
+  try {
+    const syncedUsers = new Set();
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith('auth_user_')) {
+        const username = key.replace('auth_user_', '').trim().toLowerCase();
+        const password = localStorage.getItem(key);
+        if (username && password) {
+          await supabaseAuthRegister(username, password);
+          await syncLocalToCloud(username);
+          syncedUsers.add(username);
+        }
+      }
+    }
+
+    const activeUser = localStorage.getItem('gst_active_user');
+    if (activeUser && activeUser !== 'default_user' && !syncedUsers.has(activeUser.toLowerCase())) {
+      await syncLocalToCloud(activeUser);
+    }
+    return { success: true, users: Array.from(syncedUsers) };
+  } catch (err) {
+    console.warn("Auto-sync local accounts failed:", err);
+    return { success: false, users: [] };
   }
 }

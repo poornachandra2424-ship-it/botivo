@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { dbAdapter, syncLocalToCloud } from './db/dbAdapter';
+import { dbAdapter, syncLocalToCloud, syncAllLocalAccountsToCloud } from './db/dbAdapter';
 import { 
   supabaseAuthLogin, 
   supabaseAuthRegister, 
@@ -40,11 +40,12 @@ import {
   Coins,
   Hammer,
   Menu,
-  X
+  X,
+  Cloud
 } from 'lucide-react';
 
-const APP_VERSION = 'v1.5';
-const APP_BUILD = '2026-12-01-1515';
+const APP_VERSION = 'v1.6';
+const APP_BUILD = '2026-12-01-1550';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -96,6 +97,9 @@ export default function App() {
       document.body.classList.add('light-mode');
     }
     loadStats();
+
+    // Automatically push any locally registered accounts & records (e.g. from earlier offline/cached iPad session) to Supabase
+    syncAllLocalAccountsToCloud().catch(() => {});
 
     const timer = setTimeout(() => {
       setShowSplash(false);
@@ -280,6 +284,9 @@ export default function App() {
       }
 
       loadStats();
+
+    // Automatically push any locally registered accounts & records (e.g. from earlier offline/cached iPad session) to Supabase
+    syncAllLocalAccountsToCloud().catch(() => {});
     } catch (err) {
       console.error(err);
       addLog("Sync execution failed due to simulated database network latency.", "error");
@@ -351,7 +358,6 @@ export default function App() {
                 localStorage.setItem(prefix + tbl, JSON.stringify(cloudData[tbl]));
               }
             });
-            localStorage.setItem(prefix + 'seeded_v7', 'true');
           }
         } catch (syncErr) {
           console.warn("Cloud download warning:", syncErr);
@@ -391,6 +397,30 @@ export default function App() {
     localStorage.setItem('gst_session_active', 'false');
     localStorage.removeItem('gst_active_user');
     notify("Logged out of billing terminal session.", "info");
+  };
+
+  const [isSyncingCloud, setIsSyncingCloud] = useState(false);
+
+  const handleManualCloudSync = async () => {
+    setIsSyncingCloud(true);
+    try {
+      await syncAllLocalAccountsToCloud();
+      const activeUser = localStorage.getItem('gst_active_user');
+      if (activeUser && activeUser !== 'default_user') {
+        const res = await syncLocalToCloud(activeUser);
+        if (res.success) {
+          notify(`Synced ${res.count} records & credentials to cloud!`, "success");
+        } else {
+          notify("Cloud sync partially failed. Check internet connection.", "warning");
+        }
+      } else {
+        notify("Cloud account check completed.", "success");
+      }
+    } catch (err) {
+      notify("Cloud sync error.", "error");
+    } finally {
+      setIsSyncingCloud(false);
+    }
   };
 
   // Tab change wrapper
@@ -1198,6 +1228,28 @@ export default function App() {
                 <RefreshCw size={14} /> Update Ready — Tap to Reload
               </button>
             )}
+            <button
+              type="button"
+              onClick={handleManualCloudSync}
+              disabled={isSyncingCloud}
+              style={{
+                background: 'var(--bg-tertiary)',
+                border: '1px solid var(--border-color)',
+                borderRadius: '8px',
+                padding: '6px 10px',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
+                color: 'var(--text-primary)',
+                fontSize: '0.76rem',
+                fontWeight: '700'
+              }}
+              title="Sync credentials and all company records with Supabase cloud"
+            >
+              <Cloud size={15} color="#10b981" />
+              <span>{isSyncingCloud ? 'Syncing...' : 'Sync Cloud'}</span>
+            </button>
             <span style={{
               fontSize: '0.74rem',
               fontWeight: '700',

@@ -122,6 +122,41 @@ export async function supabaseUpsertRecord(username, tableName, recordId, rowDat
 }
 
 /**
+ * Batch upsert multiple records into Supabase in minimal HTTP calls
+ */
+export async function supabaseBatchUpsertRecords(username, itemsList = []) {
+  if (!itemsList || itemsList.length === 0) return true;
+  try {
+    const cleanUser = username.trim().toLowerCase();
+    const now = new Date().toISOString();
+    const payload = itemsList.map(({ tableName, recordId, data }) => ({
+      id: `${cleanUser}__${tableName}__${recordId}`,
+      username: cleanUser,
+      table_name: tableName,
+      record_id: String(recordId),
+      data,
+      updated_at: now
+    }));
+
+    const chunkSize = 100;
+    for (let i = 0; i < payload.length; i += chunkSize) {
+      const chunk = payload.slice(i, i + chunkSize);
+      const { error } = await supabase
+        .from('botivo_records')
+        .upsert(chunk, { onConflict: 'id' });
+      if (error) {
+        console.warn('Supabase batch upsert error:', error);
+        return false;
+      }
+    }
+    return true;
+  } catch (err) {
+    console.error('Supabase batch upsert exception:', err);
+    return false;
+  }
+}
+
+/**
  * Delete a single record from Supabase
  */
 export async function supabaseDeleteRecord(username, tableName, recordId) {

@@ -1319,6 +1319,15 @@ tbody tr:hover {
 
 /* Printable PDF Blueprint Styling */
 @media print {
+  :root,
+  body {
+    --bg-primary: #ffffff !important;
+    --bg-secondary: #ffffff !important;
+    --bg-tertiary: #f2f2f2 !important;
+    --text-primary: #000000 !important;
+    color-scheme: light only;
+  }
+
   @page {
     size: A4 portrait;
     margin: 6mm 8mm 6mm 8mm !important;
