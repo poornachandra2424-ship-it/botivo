@@ -142,12 +142,12 @@ const InvoiceDocument = forwardRef(function InvoiceDocument({
         <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid #000', marginBottom: '6px', fontSize: '0.67rem' }}>
           <thead>
             <tr style={{ background: '#f2f2f2', borderBottom: '1px solid #000' }}>
-              <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'center', width: '6%' }}>#</th>
-              <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'left', width: '48%' }}>Description of Goods</th>
-              <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'center', width: '14%' }}>HSN/SAC</th>
-              <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'right', width: '11%' }}>Qty</th>
-              <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'right', width: '11%' }}>Rate</th>
-              <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'right', width: '11%' }}>Amount</th>
+              <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'center', width: '6%', backgroundColor: '#f2f2f2', color: '#000' }}>#</th>
+              <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'left', width: '48%', backgroundColor: '#f2f2f2', color: '#000' }}>Description of Goods</th>
+              <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'center', width: '14%', backgroundColor: '#f2f2f2', color: '#000' }}>HSN/SAC</th>
+              <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'right', width: '11%', backgroundColor: '#f2f2f2', color: '#000' }}>Qty</th>
+              <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'right', width: '11%', backgroundColor: '#f2f2f2', color: '#000' }}>Rate</th>
+              <th style={{ border: '1px solid #000', padding: '3px', textAlign: 'right', width: '11%', backgroundColor: '#f2f2f2', color: '#000' }}>Amount</th>
             </tr>
           </thead>
           <tbody>
@@ -361,14 +361,14 @@ const InvoiceDocument = forwardRef(function InvoiceDocument({
         }}>
           <thead>
             <tr style={{ background: '#f2f2f2', borderBottom: '1px solid #000' }}>
-              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'center', width: '5%' }}>#</th>
-              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'left', width: '38%' }}>Item Description</th>
-              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'center', width: '12%' }}>HSN/SAC</th>
-              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'center', width: '8%' }}>Tax</th>
-              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'right', width: '10%' }}>Qty</th>
-              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'right', width: '10%' }}>Rate/Item</th>
-              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'center', width: '7%' }}>Per</th>
-              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'right', width: '10%' }}>Amount</th>
+              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'center', width: '5%', backgroundColor: '#f2f2f2', color: '#000' }}>#</th>
+              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'left', width: '38%', backgroundColor: '#f2f2f2', color: '#000' }}>Item Description</th>
+              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'center', width: '12%', backgroundColor: '#f2f2f2', color: '#000' }}>HSN/SAC</th>
+              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'center', width: '8%', backgroundColor: '#f2f2f2', color: '#000' }}>Tax</th>
+              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'right', width: '10%', backgroundColor: '#f2f2f2', color: '#000' }}>Qty</th>
+              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'right', width: '10%', backgroundColor: '#f2f2f2', color: '#000' }}>Rate/Item</th>
+              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'center', width: '7%', backgroundColor: '#f2f2f2', color: '#000' }}>Per</th>
+              <th style={{ border: '1px solid #000', padding: itemPad, textAlign: 'right', width: '10%', backgroundColor: '#f2f2f2', color: '#000' }}>Amount</th>
             </tr>
           </thead>
           <tbody>
@@ -472,30 +472,30 @@ const InvoiceDocument = forwardRef(function InvoiceDocument({
             }}>
               <thead>
                 <tr style={{ background: '#f2f2f2', borderBottom: '1px solid #000' }}>
-                  <th rowSpan="2" style={{ border: '1px solid #000', padding: '2px 4px' }}>HSN/SAC</th>
-                  <th rowSpan="2" style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'right' }}>Taxable Value</th>
+                  <th rowSpan="2" style={{ border: '1px solid #000', padding: '2px 4px', backgroundColor: '#f2f2f2', color: '#000' }}>HSN/SAC</th>
+                  <th rowSpan="2" style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'right', backgroundColor: '#f2f2f2', color: '#000' }}>Taxable Value</th>
                   {totals.isIntraState ? (
                     <>
-                      <th colSpan="2" style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'center' }}>Central Tax</th>
-                      <th colSpan="2" style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'center' }}>State Tax</th>
+                      <th colSpan="2" style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'center', backgroundColor: '#f2f2f2', color: '#000' }}>Central Tax</th>
+                      <th colSpan="2" style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'center', backgroundColor: '#f2f2f2', color: '#000' }}>State Tax</th>
                     </>
                   ) : (
-                    <th colSpan="2" style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'center' }}>Integrated Tax</th>
+                    <th colSpan="2" style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'center', backgroundColor: '#f2f2f2', color: '#000' }}>Integrated Tax</th>
                   )}
-                  <th rowSpan="2" style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'right' }}>Total Tax Amount</th>
+                  <th rowSpan="2" style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'right', backgroundColor: '#f2f2f2', color: '#000' }}>Total Tax Amount</th>
                 </tr>
                 <tr style={{ background: '#f2f2f2', borderBottom: '1px solid #000' }}>
                   {totals.isIntraState ? (
                     <>
-                      <th style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'center' }}>Rate</th>
-                      <th style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'right' }}>Amount</th>
-                      <th style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'center' }}>Rate</th>
-                      <th style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'right' }}>Amount</th>
+                      <th style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'center', backgroundColor: '#f2f2f2', color: '#000' }}>Rate</th>
+                      <th style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'right', backgroundColor: '#f2f2f2', color: '#000' }}>Amount</th>
+                      <th style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'center', backgroundColor: '#f2f2f2', color: '#000' }}>Rate</th>
+                      <th style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'right', backgroundColor: '#f2f2f2', color: '#000' }}>Amount</th>
                     </>
                   ) : (
                     <>
-                      <th style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'center' }}>Rate</th>
-                      <th style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'right' }}>Amount</th>
+                      <th style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'center', backgroundColor: '#f2f2f2', color: '#000' }}>Rate</th>
+                      <th style={{ border: '1px solid #000', padding: '2px 4px', textAlign: 'right', backgroundColor: '#f2f2f2', color: '#000' }}>Amount</th>
                     </>
                   )}
                 </tr>

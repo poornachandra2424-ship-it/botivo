@@ -230,6 +230,21 @@ export function buildInvoicePrintHtml(outerHTML, invoiceNumber, isNoGst = false,
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
             width: 100%;
           }
+          .invoice-portrait-page th,
+          .invoice-landscape-container th {
+            background-color: #f2f2f2 !important;
+            color: #000000 !important;
+            border-color: #000000 !important;
+          }
+          .invoice-portrait-page td,
+          .invoice-landscape-container td {
+            color: #000000 !important;
+            border-color: #000000 !important;
+          }
+          .invoice-portrait-page *,
+          .invoice-landscape-container * {
+            color: #000000 !important;
+          }
           .invoice-page-separator {
             display: none !important;
           }
@@ -255,6 +270,11 @@ export function buildInvoicePrintHtml(outerHTML, invoiceNumber, isNoGst = false,
             }
             .no-print-toolbar {
               display: none !important;
+            }
+            .invoice-portrait-page th,
+            .invoice-landscape-container th {
+              background-color: #f2f2f2 !important;
+              color: #000000 !important;
             }
           }
           ${isNoGst ? `
@@ -298,13 +318,18 @@ export function buildInvoicePrintHtml(outerHTML, invoiceNumber, isNoGst = false,
             box-sizing: border-box !important;
             border: 1.5px solid #000 !important;
             padding: 6px 8px !important;
-            margin: 0 !important;
+            margin: 0 0 12px 0 !important;
             page-break-inside: avoid !important;
             break-inside: avoid !important;
             page-break-after: always !important;
             break-after: page !important;
             box-shadow: none !important;
             border-radius: 0 !important;
+          }
+          @media print {
+            .invoice-portrait-page {
+              margin: 0 !important;
+            }
           }
           .invoice-portrait-page:last-child {
             page-break-after: auto !important;
@@ -314,7 +339,7 @@ export function buildInvoicePrintHtml(outerHTML, invoiceNumber, isNoGst = false,
           `}
         </style>
       </head>
-      <body>
+      <body class="light-mode">
         <div class="no-print-toolbar">
           <span style="font-weight: 700; font-size: 15px;">Invoice #${invoiceNumber || ''}</span>
           <div style="display: flex; gap: 8px;">
