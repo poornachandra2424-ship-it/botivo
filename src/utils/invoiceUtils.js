@@ -191,17 +191,6 @@ export function computeHsnSummary(lineItems = [], invoiceHeaders = {}, taxSplitM
  * while keeping Delivery Challans (isNoGst=true) in 1-sheet A4 Landscape side-by-side layout.
  */
 export function buildInvoicePrintHtml(outerHTML, invoiceNumber, isNoGst = false, autoPrint = true) {
-  let styles = '';
-  for (const sheet of document.styleSheets) {
-    try {
-      for (const rule of sheet.cssRules) {
-        styles += rule.cssText;
-      }
-    } catch (e) {
-      // Ignore cross-origin stylesheet errors
-    }
-  }
-
   const pageOrientation = isNoGst ? 'landscape' : 'portrait';
   const pageMargin = isNoGst ? '3mm' : '4mm 6mm';
 
@@ -212,7 +201,9 @@ export function buildInvoicePrintHtml(outerHTML, invoiceNumber, isNoGst = false,
         <meta charset="utf-8" />
         <title>${invoiceNumber || 'Invoice'}</title>
         <style>
-          ${styles}
+          :root {
+            color-scheme: light only;
+          }
           @page { 
             size: A4 ${pageOrientation}; 
             margin: ${pageMargin}; 
@@ -223,18 +214,23 @@ export function buildInvoicePrintHtml(outerHTML, invoiceNumber, isNoGst = false,
             print-color-adjust: exact !important; 
           }
           html, body { 
-            background: #fff !important; 
-            color: #000 !important; 
+            background: #ffffff !important; 
+            color: #000000 !important; 
             margin: 0; 
-            padding: 2mm; 
+            padding: 6px; 
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
             width: 100%;
+          }
+          table {
+            border-collapse: collapse;
           }
           .invoice-portrait-page th,
           .invoice-landscape-container th {
             background-color: #f2f2f2 !important;
             color: #000000 !important;
             border-color: #000000 !important;
+            font-weight: bold !important;
+            text-transform: uppercase;
           }
           .invoice-portrait-page td,
           .invoice-landscape-container td {
@@ -287,8 +283,8 @@ export function buildInvoicePrintHtml(outerHTML, invoiceNumber, isNoGst = false,
             padding: 0 !important;
             box-shadow: none !important; 
             border: none !important;
-            background: #fff !important; 
-            color: #000 !important; 
+            background: #ffffff !important; 
+            color: #000000 !important; 
             gap: 8mm !important;
             page-break-inside: avoid !important;
           }
@@ -316,9 +312,10 @@ export function buildInvoicePrintHtml(outerHTML, invoiceNumber, isNoGst = false,
             min-width: 0 !important;
             max-width: none !important;
             box-sizing: border-box !important;
-            border: 1.5px solid #000 !important;
+            background: #ffffff !important;
+            border: 1.5px solid #000000 !important;
             padding: 6px 8px !important;
-            margin: 0 0 12px 0 !important;
+            margin: 0 0 14px 0 !important;
             page-break-inside: avoid !important;
             break-inside: avoid !important;
             page-break-after: always !important;

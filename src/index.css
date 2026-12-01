@@ -482,7 +482,7 @@ td {
   border-bottom: 1px solid var(--border-color);
 }
 
-th {
+th:not(.invoice-portrait-page th):not(.invoice-landscape-container th) {
   background-color: var(--bg-tertiary);
   color: var(--text-primary);
   font-weight: 600;
