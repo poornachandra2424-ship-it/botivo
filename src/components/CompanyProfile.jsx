@@ -119,10 +119,24 @@ export default function CompanyProfile({ onNotify, onSave, isFirstRun }) {
       const profileToSave = { ...profile, id: currentProfileId };
 
       if (showAuthFields) {
-        const cleanUser = credentials.username.trim().toLowerCase();
+        const cleanUser = credentials.username.trim().replace(/\s+/g, ' ').toLowerCase();
         const cleanPass = credentials.password.trim();
         localStorage.setItem(`auth_user_${cleanUser}`, cleanPass);
         localStorage.setItem('gst_active_user', cleanUser);
+
+        // Migrate any vehicles added in UI state before user credentials were saved
+        if (vehicles.length > 0) {
+          const existingVehicles = await dbAdapter.query('VehicleDirectory', 'select');
+          for (const v of vehicles) {
+            const exists = existingVehicles.some(ev => ev.id === v.id);
+            if (!exists) {
+              await dbAdapter.query('VehicleDirectory', 'insert', {
+                ...v,
+                company_id: currentProfileId
+              });
+            }
+          }
+        }
         
         // Save to Supabase Cloud Auth permanently
         try {
@@ -155,7 +169,7 @@ export default function CompanyProfile({ onNotify, onSave, isFirstRun }) {
         if (storedPass) {
           await supabaseAuthRegister(activeUser, storedPass).catch(() => {});
         }
-        syncLocalToCloud(activeUser).catch(() => {});
+        await syncLocalToCloud(activeUser).catch(() => {});
       }
       
       // Auto-save vehicle if details are entered but "Add Vehicle" wasn't clicked
@@ -244,6 +258,25 @@ export default function CompanyProfile({ onNotify, onSave, isFirstRun }) {
             <ShieldCheck size={20} className="text-accent" />
           </div>
           <div className="form-grid">
+            {!showAuthFields && activeUser && activeUser !== 'default_user' && (
+              <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                <label>Cloud Operator Username (Active)</label>
+                <div style={{
+                  padding: '10px 14px',
+                  borderRadius: '8px',
+                  background: 'var(--bg-tertiary)',
+                  border: '1px solid var(--border-color)',
+                  color: 'var(--text-primary)',
+                  fontWeight: '600',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center'
+                }}>
+                  <span>{activeUser}</span>
+                  <span style={{ fontSize: '0.78rem', color: '#10b981' }}>Use this exact username & your password to log in from any device</span>
+                </div>
+              </div>
+            )}
             {showAuthFields && (
               <>
                 <div className="form-group">

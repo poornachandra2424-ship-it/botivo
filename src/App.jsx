@@ -1,9 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { dbAdapter, syncLocalToCloud, syncAllLocalAccountsToCloud } from './db/dbAdapter';
+import { dbAdapter, syncLocalToCloud, syncBidirectional, syncAllLocalAccountsToCloud } from './db/dbAdapter';
 import { 
   supabaseAuthLogin, 
-  supabaseAuthRegister, 
-  supabaseDownloadAllUserData 
+  supabaseAuthRegister
 } from './db/supabaseClient';
 import CompanyProfile from './components/CompanyProfile';
 import ProductCatalog from './components/ProductCatalog';
@@ -44,8 +43,8 @@ import {
   Cloud
 } from 'lucide-react';
 
-const APP_VERSION = 'v1.6';
-const APP_BUILD = '2026-12-01-1550';
+const APP_VERSION = 'v1.7';
+const APP_BUILD = '2026-12-04-1415';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -53,6 +52,8 @@ export default function App() {
   const [isOnline, setIsOnline] = useState(true);
   const [syncLogs, setSyncLogs] = useState([]);
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [cloudRevision, setCloudRevision] = useState(0);
+  const [isAuthenticating, setIsAuthenticating] = useState(false);
   
   // Simple Session Auth
   const [isLoggedIn, setIsLoggedIn] = useState(false);
@@ -98,8 +99,15 @@ export default function App() {
     }
     loadStats();
 
-    // Automatically push any locally registered accounts & records (e.g. from earlier offline/cached iPad session) to Supabase
-    syncAllLocalAccountsToCloud().catch(() => {});
+    // Automatically push local credentials and pull/merge latest cloud updates on startup
+    syncAllLocalAccountsToCloud()
+      .then((res) => {
+        if (res?.activeSyncResult?.pulled > 0) {
+          loadStats();
+          setCloudRevision(prev => prev + 1);
+        }
+      })
+      .catch(() => {});
 
     const timer = setTimeout(() => {
       setShowSplash(false);
@@ -118,25 +126,46 @@ export default function App() {
     return () => clearTimeout(timer);
   }, []);
 
-  // Auto-detect newly deployed web versions so iPad/mobile tabs never stay on stale cache
+  // Auto-detect newly deployed web versions & pull remote cloud updates when refocusing the app
   useEffect(() => {
     if (window.electron && window.electron.isElectron) return;
-    const checkVersion = async () => {
+    let lastAutoPull = 0;
+
+    const checkVersionAndPull = async () => {
       try {
         const res = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
-        if (!res.ok) return;
-        const info = await res.json();
-        if (info && info.build && info.build !== APP_BUILD) {
-          setUpdateAvailable(true);
+        if (res.ok) {
+          const info = await res.json();
+          if (info && info.build && info.build !== APP_BUILD) {
+            setUpdateAvailable(true);
+          }
         }
       } catch (e) {
         // Ignore offline checks
       }
+
+      const now = Date.now();
+      const activeUser = localStorage.getItem('gst_active_user');
+      const isSessionActive = localStorage.getItem('gst_session_active') === 'true';
+      if (isSessionActive && activeUser && activeUser !== 'default_user' && now - lastAutoPull > 12000) {
+        lastAutoPull = now;
+        try {
+          const syncRes = await syncBidirectional(activeUser);
+          if (syncRes?.pulled > 0) {
+            await loadStats();
+            setCloudRevision(prev => prev + 1);
+            notify(`Synced ${syncRes.pulled} update(s) from cloud.`, 'info');
+          }
+        } catch (e) {
+          // Ignore background sync failures while offline
+        }
+      }
     };
-    checkVersion();
-    const onFocus = () => checkVersion();
+
+    checkVersionAndPull();
+    const onFocus = () => checkVersionAndPull();
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') checkVersion();
+      if (document.visibilityState === 'visible') checkVersionAndPull();
     };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
@@ -285,8 +314,15 @@ export default function App() {
 
       loadStats();
 
-    // Automatically push any locally registered accounts & records (e.g. from earlier offline/cached iPad session) to Supabase
-    syncAllLocalAccountsToCloud().catch(() => {});
+      // Bidirectional cloud sync (pull newer cloud updates + push local pending changes)
+      syncAllLocalAccountsToCloud()
+        .then((res) => {
+          if (res?.activeSyncResult?.pulled > 0) {
+            loadStats();
+            setCloudRevision(prev => prev + 1);
+          }
+        })
+        .catch(() => {});
     } catch (err) {
       console.error(err);
       addLog("Sync execution failed due to simulated database network latency.", "error");
@@ -297,6 +333,7 @@ export default function App() {
   // Auth Handling
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
+    if (isAuthenticating) return;
     setAuthError('');
     if (!authForm.username.trim() || !authForm.password.trim()) {
       setAuthError("Provide both username and password credentials");
@@ -304,78 +341,84 @@ export default function App() {
     }
 
     if (authMode === 'login') {
-      const u = authForm.username.trim().toLowerCase();
+      const u = authForm.username.trim().replace(/\s+/g, ' ').toLowerCase();
       const p = authForm.password.trim();
-
-      // 1. Check Supabase Cloud Auth
-      let isValid = false;
-      let finalUser = u;
+      setIsAuthenticating(true);
 
       try {
-        const cloudAuth = await supabaseAuthLogin(u, p);
-        if (cloudAuth.success) {
-          isValid = true;
-          finalUser = cloudAuth.username;
-        }
-      } catch (err) {
-        console.warn("Cloud auth check warning:", err);
-      }
+        // 1. Check Supabase Cloud Auth
+        let isValid = false;
+        let finalUser = u;
+        let cloudAuth = null;
 
-      // 2. Fallback to Local Auth or Demo Accounts
-      if (!isValid) {
-        const storedUser = localStorage.getItem(`auth_user_${u}`);
-        if (storedUser && storedUser === p) {
-          isValid = true;
-          supabaseAuthRegister(u, p).catch(() => {});
-        } else {
-          const isUserA = (u === 'user a' || u === 'usera') && (p === 'User@123' || p === 'user@123' || p === 'user a');
-          const isPoorna = (u === 'poorna123' || u === 'poorna') && (p === 'Poorna@123' || p === 'poorna@123');
-          const isAdmin = u === 'admin' && p === 'admin';
-          if (isAdmin || isUserA || isPoorna) {
+        try {
+          cloudAuth = await supabaseAuthLogin(u, p);
+          if (cloudAuth.success) {
             isValid = true;
-            finalUser = isUserA ? 'user a' : isPoorna ? 'poorna123' : 'admin';
+            finalUser = cloudAuth.username;
+          }
+        } catch (err) {
+          console.warn("Cloud auth check warning:", err);
+        }
+
+        // 2. Fallback to Local Auth or Demo Accounts (only if cloud did NOT explicitly reject a wrong password)
+        if (!isValid && !cloudAuth?.wrongPassword) {
+          const storedUser = localStorage.getItem(`auth_user_${u}`);
+          if (storedUser && storedUser === p) {
+            isValid = true;
+            supabaseAuthRegister(u, p).catch(() => {});
+          } else {
+            const isUserA = (u === 'user a' || u === 'usera') && (p === 'User@123' || p === 'user@123' || p === 'user a');
+            const isPoorna = (u === 'poorna123' || u === 'poorna') && (p === 'Poorna@123' || p === 'poorna@123');
+            const isAdmin = u === 'admin' && p === 'admin';
+            if (isAdmin || isUserA || isPoorna) {
+              isValid = true;
+              finalUser = isUserA ? 'user a' : isPoorna ? 'poorna123' : 'admin';
+              supabaseAuthRegister(finalUser, p).catch(() => {});
+            }
+          }
+        }
+
+        if (isValid) {
+          localStorage.setItem(`auth_user_${finalUser}`, p);
+          localStorage.setItem('gst_session_active', 'true');
+          localStorage.setItem('gst_active_user', finalUser);
+          if (rememberMe) localStorage.setItem('gst_remember_me', 'true');
+          else localStorage.removeItem('gst_remember_me');
+
+          // Ensure cloud auth row exists if logged in offline/locally
+          if (!cloudAuth?.success) {
             supabaseAuthRegister(finalUser, p).catch(() => {});
           }
-        }
-      }
 
-      if (isValid) {
-        setIsLoggedIn(true);
-        localStorage.setItem(`auth_user_${finalUser}`, p);
-        localStorage.setItem('gst_session_active', 'true');
-        localStorage.setItem('gst_active_user', finalUser);
-        if (rememberMe) localStorage.setItem('gst_remember_me', 'true');
-        else localStorage.removeItem('gst_remember_me');
-        notify(`Welcome back, ${authForm.username}! Login verified.`, "success");
-
-        // 3. Download cloud records for this user from Supabase
-        try {
-          const cloudData = await supabaseDownloadAllUserData(finalUser);
-          if (cloudData && Object.keys(cloudData).length > 0) {
-            const prefix = `gst_db_${finalUser}_`;
-            Object.keys(cloudData).forEach(tbl => {
-              if (Array.isArray(cloudData[tbl])) {
-                localStorage.setItem(prefix + tbl, JSON.stringify(cloudData[tbl]));
-              }
-            });
+          // 3. Perform full bidirectional sync BEFORE showing workspace (prevents blank Setup flash on new devices)
+          try {
+            await syncBidirectional(finalUser);
+          } catch (syncErr) {
+            console.warn("Cloud sync warning on login:", syncErr);
           }
-        } catch (syncErr) {
-          console.warn("Cloud download warning:", syncErr);
-        }
 
-        // 4. Sync any existing local records to cloud in background
-        syncLocalToCloud(finalUser).catch(() => {});
-
-        // Wait for loadStats to finish to determine if setup is complete
-        await loadStats();
-        const compCount = (await dbAdapter.query('CompanyMaster', 'select')).length;
-        const prodCount = (await dbAdapter.query('ProductCatalog', 'select')).length;
-        const custCount = (await dbAdapter.query('CustomerMaster', 'select')).length;
-        if (compCount > 0 && prodCount > 0 && custCount > 0) {
-          setActiveTab('dashboard');
+          setCloudRevision(prev => prev + 1);
+          await loadStats();
+          const compCount = (await dbAdapter.query('CompanyMaster', 'select')).length;
+          const prodCount = (await dbAdapter.query('ProductCatalog', 'select')).length;
+          const custCount = (await dbAdapter.query('CustomerMaster', 'select')).length;
+          if (compCount > 0 && prodCount > 0 && custCount > 0) {
+            setActiveTab('dashboard');
+          }
+          setIsLoggedIn(true);
+          notify(`Welcome back, ${authForm.username.trim()}! Cloud sync ready.`, "success");
+        } else {
+          if (cloudAuth?.wrongPassword) {
+            setAuthError(`Incorrect password for operator "${u}".`);
+          } else if (cloudAuth?.networkError) {
+            setAuthError("Unable to reach Botivo Cloud. Check internet connection and retry.");
+          } else {
+            setAuthError(`No operator account found for "${authForm.username.trim()}".`);
+          }
         }
-      } else {
-        setAuthError("Invalid operator username or password.");
+      } finally {
+        setIsAuthenticating(false);
       }
     } else {
       // Should not be reachable as we removed the register form
@@ -407,9 +450,17 @@ export default function App() {
       await syncAllLocalAccountsToCloud();
       const activeUser = localStorage.getItem('gst_active_user');
       if (activeUser && activeUser !== 'default_user') {
-        const res = await syncLocalToCloud(activeUser);
+        const res = await syncBidirectional(activeUser);
+        await loadStats();
+        if (res.pulled > 0) {
+          setCloudRevision(prev => prev + 1);
+        }
         if (res.success) {
-          notify(`Synced ${res.count} records & credentials to cloud!`, "success");
+          if (res.pulled === 0 && res.pushed === 0) {
+            notify("All records are already up to date with Botivo Cloud!", "success");
+          } else {
+            notify(`Cloud synced! Pulled ${res.pulled}, pushed ${res.pushed} record(s).`, "success");
+          }
         } else {
           notify("Cloud sync partially failed. Check internet connection.", "warning");
         }
@@ -755,8 +806,8 @@ export default function App() {
               <span style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>Remember my session</span>
             </div>
 
-            <button type="submit" className="btn btn-primary" style={{width: '100%', padding: '12px', fontWeight: 'bold'}}>
-              Secure Login
+            <button type="submit" disabled={isAuthenticating} className="btn btn-primary" style={{width: '100%', padding: '12px', fontWeight: 'bold'}}>
+              {isAuthenticating ? 'Verifying & Syncing Cloud...' : 'Secure Login'}
             </button>
           </form>
           <div style={{ marginTop: '24px', textAlign: 'center', borderTop: '1px solid var(--border-color)', paddingTop: '20px' }}>
@@ -1286,6 +1337,7 @@ export default function App() {
         <main className="content-body">
           {activeTab === 'dashboard' && (
             <BusinessDashboard 
+              key={`dashboard-${cloudRevision}`}
               onNotify={notify} 
               onNavigate={(tab) => { setEditingInvoice(null); handleTabSelect(tab); }}
               onEditInvoice={handleEditInvoice}
@@ -1294,6 +1346,7 @@ export default function App() {
 
           {activeTab === 'company' && (
             <CompanyProfile 
+              key={`company-${cloudRevision}`}
               onNotify={notify} 
               isOnline={isOnline}
               onToggleOnline={handleToggleOnline}
@@ -1305,11 +1358,11 @@ export default function App() {
           )}
 
           {activeTab === 'products' && (
-            <ProductCatalog onNotify={notify} onSave={loadStats} isFirstRun={isFirstRun} />
+            <ProductCatalog key={`products-${cloudRevision}`} onNotify={notify} onSave={loadStats} isFirstRun={isFirstRun} />
           )}
 
           {activeTab === 'customers' && (
-            <CustomerManagement onNotify={notify} onSave={loadStats} />
+            <CustomerManagement key={`customers-${cloudRevision}`} onNotify={notify} onSave={loadStats} />
           )}
 
           {activeTab === 'billing' && (
@@ -1321,23 +1374,23 @@ export default function App() {
           )}
 
           {activeTab === 'statement' && (
-            <StatementOfInvoices onNotify={notify} onEditInvoice={handleEditInvoice} />
+            <StatementOfInvoices key={`statement-${cloudRevision}`} onNotify={notify} onEditInvoice={handleEditInvoice} />
           )}
 
           {activeTab === 'purchases' && (
-            <PurchaseManagement onNotify={notify} onSave={loadStats} />
+            <PurchaseManagement key={`purchases-${cloudRevision}`} onNotify={notify} onSave={loadStats} />
           )}
 
           {activeTab === 'production' && (
-            <ProductionManagement onNotify={notify} onSave={loadStats} />
+            <ProductionManagement key={`production-${cloudRevision}`} onNotify={notify} onSave={loadStats} />
           )}
 
           {activeTab === 'expenditures' && (
-            <ExpenditureManagement onNotify={notify} onSave={loadStats} />
+            <ExpenditureManagement key={`expenditures-${cloudRevision}`} onNotify={notify} onSave={loadStats} />
           )}
 
           {activeTab === 'labour' && (
-            <LabourPaymentManagement onNotify={notify} onSave={loadStats} />
+            <LabourPaymentManagement key={`labour-${cloudRevision}`} onNotify={notify} onSave={loadStats} />
           )}
 
         </main>
