@@ -166,7 +166,10 @@ export default function PurchaseManagement({ onNotify, onSave }) {
     material_name: '',
     unit: 'Ton',
     default_gst_rate: '5',
-    description: ''
+    description: '',
+    also_sell_product: false,
+    selling_hsn: '2505',
+    selling_rate: ''
   });
 
   // Vendors CRUD state
@@ -662,35 +665,108 @@ export default function PurchaseManagement({ onNotify, onSave }) {
       material_name: '',
       unit: 'Ton',
       default_gst_rate: '5',
-      description: ''
+      description: '',
+      also_sell_product: false,
+      selling_hsn: '2505',
+      selling_rate: ''
+    });
+    setMaterialFormOpen(true);
+  };
+
+  const openEditMaterialModal = (m, forceEnableSell = false) => {
+    const linkedProduct = products.find(p => p.linked_raw_material_id === m.id);
+    setEditingMaterial(m);
+    setMaterialFormData({
+      material_name: m.material_name,
+      unit: m.unit,
+      default_gst_rate: m.default_gst_rate.toString(),
+      description: m.description || '',
+      also_sell_product: forceEnableSell || !!linkedProduct,
+      selling_hsn: linkedProduct?.hsn_code || '2505',
+      selling_rate: linkedProduct?.default_basic_cost !== undefined ? String(linkedProduct.default_basic_cost) : ''
     });
     setMaterialFormOpen(true);
   };
 
   const handleSaveMaterial = async (e) => {
     e.preventDefault();
-    if (!materialFormData.material_name.trim()) {
+    const trimmedName = materialFormData.material_name.trim();
+    if (!trimmedName) {
       onNotify("Material Name is required", "error");
       return;
     }
 
+    if (materialFormData.also_sell_product) {
+      if (!String(materialFormData.selling_hsn || '').trim()) {
+        onNotify("HSN Code is required when listing material for sale", "error");
+        return;
+      }
+      const sellRate = parseFloat(materialFormData.selling_rate);
+      if (isNaN(sellRate) || sellRate < 0) {
+        onNotify("Enter a valid selling rate per unit (₹)", "error");
+        return;
+      }
+    }
+
     try {
+      const matPayload = {
+        material_name: trimmedName,
+        unit: materialFormData.unit || 'Ton',
+        default_gst_rate: String(materialFormData.default_gst_rate || '5'),
+        description: materialFormData.description || ''
+      };
+
+      let savedMat;
       if (editingMaterial) {
-        const updated = { ...editingMaterial, ...materialFormData };
-        await dbAdapter.query('RawMaterials', 'update', updated);
-        setRawMaterials(prev => prev.map(m => m.id === editingMaterial.id ? updated : m));
+        savedMat = { ...editingMaterial, ...matPayload };
+        await dbAdapter.query('RawMaterials', 'update', savedMat);
+        setRawMaterials(prev => prev.map(m => m.id === editingMaterial.id ? savedMat : m));
         onNotify("Raw Material updated successfully!", "success");
       } else {
-        const newMat = {
+        savedMat = {
           id: dbAdapter.generateId(),
-          ...materialFormData
+          ...matPayload
         };
-        await dbAdapter.query('RawMaterials', 'insert', newMat);
-        setRawMaterials(prev => [...prev, newMat]);
-        setSelectedMaterialId(newMat.id);
-        setGstRate(newMat.default_gst_rate || '5');
+        await dbAdapter.query('RawMaterials', 'insert', savedMat);
+        setRawMaterials(prev => [...prev, savedMat]);
+        setSelectedMaterialId(savedMat.id);
+        setGstRate(savedMat.default_gst_rate || '5');
         onNotify("New Raw Material added to catalog!", "success");
       }
+
+      // Sync 1-to-1 Saleable Product in ProductCatalog if enabled
+      if (materialFormData.also_sell_product && savedMat?.id) {
+        const sellRate = parseFloat(materialFormData.selling_rate) || 0;
+        const sellHsn = String(materialFormData.selling_hsn || '2505').trim();
+        const existingLinkedProd = products.find(p => p.linked_raw_material_id === savedMat.id);
+        const prodPayload = {
+          product_name: trimmedName,
+          hsn_code: sellHsn,
+          default_basic_cost: sellRate,
+          gst_percentage: parseInt(savedMat.default_gst_rate, 10) || 5,
+          item_type: 'RAW_MATERIAL',
+          unit: savedMat.unit || 'Ton',
+          linked_mould_id: null,
+          linked_raw_material_id: savedMat.id
+        };
+
+        if (existingLinkedProd) {
+          const updatedProd = await dbAdapter.query('ProductCatalog', 'update', {
+            id: existingLinkedProd.id,
+            ...prodPayload
+          });
+          setProducts(prev => prev.map(p => p.id === existingLinkedProd.id ? updatedProd : p));
+        } else {
+          const insertedProd = await dbAdapter.query('ProductCatalog', 'insert', {
+            id: dbAdapter.generateId(),
+            ...prodPayload
+          });
+          setProducts(prev => [...prev, insertedProd]);
+          onNotify(`"${trimmedName}" also listed in Billing & Product Catalog (own stock linked)!`, "success");
+        }
+      }
+
+      if (onSave) onSave();
       setMaterialFormOpen(false);
       setEditingMaterial(null);
     } catch (err) {
@@ -2129,12 +2205,15 @@ export default function PurchaseManagement({ onNotify, onSave }) {
                   <th>Unit of Measurement</th>
                   <th style={{ textAlign: 'center' }}>Default GST %</th>
                   <th style={{ textAlign: 'right' }}>Live Yard Stock</th>
+                  <th>Sales / Billing Link</th>
                   <th>Description / Mix Purpose</th>
                   <th style={{ width: '100px', textAlign: 'center' }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {rawMaterials.map((m, idx) => (
+                {rawMaterials.map((m, idx) => {
+                  const linkedProduct = products.find(p => p.linked_raw_material_id === m.id);
+                  return (
                   <tr key={m.id}>
                     <td style={{ textAlign: 'center' }}>{idx + 1}</td>
                     <td><strong>{m.material_name}</strong></td>
@@ -2154,6 +2233,37 @@ export default function PurchaseManagement({ onNotify, onSave }) {
                         <span>-</span>
                       )}
                     </td>
+                    <td>
+                      {linkedProduct ? (
+                        <span style={{
+                          background: 'rgba(16, 185, 129, 0.12)',
+                          color: '#059669',
+                          padding: '3px 8px',
+                          borderRadius: '6px',
+                          fontSize: '0.73rem',
+                          fontWeight: '700'
+                        }}>
+                          ✅ Sold as: {linkedProduct.product_name} (₹{parseFloat(linkedProduct.default_basic_cost || 0).toFixed(2)})
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openEditMaterialModal(m, true)}
+                          style={{
+                            background: 'var(--bg-tertiary)',
+                            color: 'var(--accent)',
+                            border: '1px solid var(--border-color)',
+                            padding: '3px 8px',
+                            borderRadius: '6px',
+                            fontSize: '0.72rem',
+                            fontWeight: '700',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          + Link / Sell in Billing
+                        </button>
+                      )}
+                    </td>
                     <td style={{ color: 'var(--text-secondary)' }}>{m.description || 'N/A'}</td>
                     <td style={{ textAlign: 'center' }}>
                       <div style={{ display: 'flex', gap: '6px', justifyContent: 'center' }}>
@@ -2161,16 +2271,7 @@ export default function PurchaseManagement({ onNotify, onSave }) {
                           type="button"
                           className="btn btn-secondary"
                           style={{ padding: '5px' }}
-                          onClick={() => {
-                            setEditingMaterial(m);
-                            setMaterialFormData({
-                              material_name: m.material_name,
-                              unit: m.unit,
-                              default_gst_rate: m.default_gst_rate.toString(),
-                              description: m.description || ''
-                            });
-                            setMaterialFormOpen(true);
-                          }}
+                          onClick={() => openEditMaterialModal(m, false)}
                         >
                           <Edit3 size={13} />
                         </button>
@@ -2185,7 +2286,8 @@ export default function PurchaseManagement({ onNotify, onSave }) {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -2255,14 +2357,61 @@ export default function PurchaseManagement({ onNotify, onSave }) {
                 </div>
               </div>
 
-              <div className="form-group" style={{ marginBottom: '20px' }}>
+              <div className="form-group" style={{ marginBottom: '16px' }}>
                 <label>Description / Usage Purpose</label>
                 <input 
                   type="text" 
                   value={materialFormData.description}
                   onChange={(e) => setMaterialFormData(prev => ({ ...prev, description: e.target.value }))}
-                  placeholder="e.g. Fine crushed sand for solid blocks"
+                  placeholder="e.g. Fine crushed sand for solid blocks / Direct resale"
                 />
+              </div>
+
+              {/* Direct Purchase & Resale Link to Billing Product Catalog */}
+              <div style={{
+                padding: '12px',
+                borderRadius: '8px',
+                background: 'var(--bg-primary)',
+                border: '1px solid var(--border-color)',
+                marginBottom: '18px'
+              }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: '700', fontSize: '0.84rem', margin: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={!!materialFormData.also_sell_product}
+                    onChange={(e) => setMaterialFormData(prev => ({ ...prev, also_sell_product: e.target.checked }))}
+                  />
+                  <span>Also list in Billing &amp; Product Catalog (Direct Purchase &amp; Resale)</span>
+                </label>
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                  Purchases add to this material&apos;s yard stock and sales bills deduct from it automatically.
+                </div>
+
+                {materialFormData.also_sell_product && (
+                  <div className="form-grid" style={{ marginTop: '12px' }}>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label>Selling Price (₹ / {materialFormData.unit || 'Unit'}) *</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={materialFormData.selling_rate}
+                        onChange={(e) => setMaterialFormData(prev => ({ ...prev, selling_rate: e.target.value }))}
+                        placeholder="e.g. 950.00"
+                        required
+                      />
+                    </div>
+                    <div className="form-group" style={{ marginBottom: 0 }}>
+                      <label>Sales HSN Code *</label>
+                      <input
+                        type="text"
+                        value={materialFormData.selling_hsn}
+                        onChange={(e) => setMaterialFormData(prev => ({ ...prev, selling_hsn: e.target.value }))}
+                        placeholder="e.g. 2505 or 2517"
+                        required
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>

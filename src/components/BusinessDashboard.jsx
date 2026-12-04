@@ -28,6 +28,7 @@ import {
   Eye
 } from 'lucide-react';
 import InvoicePreviewModal from './InvoicePreviewModal';
+import { computeRawMaterialsStock, cleanStr } from '../utils/stockEngine';
 
 // Format INR Currency
 function formatINR(val) {
@@ -163,6 +164,8 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
   const [transfers, setTransfers] = useState([]);
   const [purchases, setPurchases] = useState([]);
   const [rawMaterials, setRawMaterials] = useState([]);
+  const [invoiceItems, setInvoiceItems] = useState([]);
+  const [products, setProducts] = useState([]);
   const [expenses, setExpenses] = useState([]);
   const [labourSettlements, setLabourSettlements] = useState([]);
   const [workerAdvances, setWorkerAdvances] = useState([]);
@@ -207,7 +210,9 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
         expData,
         labData,
         advData,
-        compData
+        compData,
+        invItemsData,
+        prodCatData
       ] = await Promise.all([
         dbAdapter.query('InvoiceHeader', 'select'),
         dbAdapter.query('CustomerMaster', 'select'),
@@ -219,7 +224,9 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
         dbAdapter.query('Expenses', 'select'),
         dbAdapter.query('LabourSettlements', 'select'),
         dbAdapter.query('WorkerAdvances', 'select'),
-        dbAdapter.query('CompanyMaster', 'select')
+        dbAdapter.query('CompanyMaster', 'select'),
+        dbAdapter.query('InvoiceItems', 'select'),
+        dbAdapter.query('ProductCatalog', 'select')
       ]);
 
       setInvoices(invData || []);
@@ -229,6 +236,8 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
       setTransfers(trsData || []);
       setPurchases(purData || []);
       setRawMaterials(rawData || []);
+      setInvoiceItems(invItemsData || []);
+      setProducts(prodCatData || []);
       setExpenses(expData || []);
       setLabourSettlements(labData || []);
       setWorkerAdvances(advData || []);
@@ -250,7 +259,10 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
 
     invoices.forEach(i => { if (i.invoice_date) monthSet.add(i.invoice_date.substring(0, 7)); });
     productions.forEach(p => { if (p.date) monthSet.add(p.date.substring(0, 7)); });
-    purchases.forEach(pv => { if (pv.date) monthSet.add(pv.date.substring(0, 7)); });
+    purchases.forEach(pv => {
+      const pDate = pv.inward_date || pv.date;
+      if (pDate) monthSet.add(pDate.substring(0, 7));
+    });
     expenses.forEach(e => { if (e.expense_date) monthSet.add(e.expense_date.substring(0, 7)); });
 
     return Array.from(monthSet).sort().reverse();
@@ -649,12 +661,16 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
   }, [filteredProductions, transfers, startDate, endDate]);
 
   // =========================================================================
-  // 3. PURCHASES & INWARD MATERIALS DATA AGGREGATION
+  // 3. PURCHASES & INWARD MATERIALS DATA AGGREGATION (Normalized + Unified Stock)
   // =========================================================================
+  const { stockList: rawMaterialsStock } = useMemo(() => {
+    return computeRawMaterialsStock(rawMaterials, purchases, productions, invoiceItems, products);
+  }, [rawMaterials, purchases, productions, invoiceItems, products]);
+
   const filteredPurchases = useMemo(() => {
     return purchases
-      .filter(pv => isDateInRange(pv.date))
-      .sort((a, b) => new Date(b.date) - new Date(a.date));
+      .filter(pv => isDateInRange(pv.inward_date || pv.date))
+      .sort((a, b) => new Date(b.inward_date || b.date || 0) - new Date(a.inward_date || a.date || 0));
   }, [purchases, startDate, endDate]);
 
   const purchasesSummary = useMemo(() => {
@@ -671,17 +687,18 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
       totalSpend += parseFloat(pv.total_amount) || 0;
       totalTax += parseFloat(pv.gst_amount) || 0;
       const qty = parseFloat(pv.quantity) || 0;
-      const mName = (pv.material_name || '').toLowerCase();
+      const matId = pv.raw_material_id || pv.material_id;
+      const mName = cleanStr(pv.material_name_snapshot || pv.material_name || '');
 
-      if (pv.material_id === 'raw_cement' || mName.includes('cement')) {
+      if (matId === 'raw_cement' || (!matId && mName.includes('cement'))) {
         cementBagsInward += qty;
-      } else if (pv.material_id === 'raw_msand' || mName.includes('m sand') || mName.includes('msand') || mName.includes('m-sand')) {
+      } else if (matId === 'raw_msand' || (!matId && (mName.includes('m sand') || mName.includes('msand')))) {
         msandTonsInward += qty;
-      } else if (pv.material_id === 'raw_6mm' || mName.includes('6mm')) {
+      } else if (matId === 'raw_6mm' || (!matId && (mName.includes('6mm') || mName.includes('6 mm')))) {
         agg6mmTonsInward += qty;
-      } else if (pv.material_id === 'raw_dust' || mName.includes('dust')) {
+      } else if (matId === 'raw_dust' || (!matId && mName.includes('dust'))) {
         dustTonsInward += qty;
-      } else if (pv.material_id === 'raw_chem' || mName.includes('chem')) {
+      } else if (matId === 'raw_chem' || (!matId && mName.includes('chem'))) {
         chemQtyInward += qty;
       }
     });
@@ -885,10 +902,10 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
 
       filteredPurchases.forEach(pv => {
         const row = wsPur.addRow([
-          formatDisplayDate(pv.date),
-          pv.voucher_id || '',
-          pv.vendor_name || '',
-          pv.material_name || '',
+          formatDisplayDate(pv.inward_date || pv.date),
+          pv.inward_id || pv.voucher_id || '',
+          pv.vendor_name_snapshot || pv.vendor_name || '',
+          pv.material_name_snapshot || pv.material_name || '',
           parseFloat(pv.quantity) || 0,
           pv.unit || 'Ton',
           parseFloat(pv.total_amount) || 0,
@@ -1870,6 +1887,47 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
             </div>
           </div>
 
+          {/* Unified Live Yard Stock Across Every Separate Raw / Traded Material */}
+          {rawMaterialsStock.length > 0 && (
+            <div style={{ marginBottom: '20px' }}>
+              <div style={{ fontSize: '0.92rem', fontWeight: '800', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Layers size={16} color="var(--accent)" />
+                <span>Live Yard Inventory (Per Material Domain)</span>
+              </div>
+              <div style={{ overflowX: 'auto', border: '1px solid var(--border-color)', borderRadius: '10px' }}>
+                <table className="table" style={{ width: '100%', fontSize: '0.84rem' }}>
+                  <thead>
+                    <tr>
+                      <th>Material / Product</th>
+                      <th>Unit</th>
+                      <th style={{ textAlign: 'right', color: '#16a34a' }}>Total Purchased (+)</th>
+                      <th style={{ textAlign: 'right', color: '#b45309' }}>Production Used (-)</th>
+                      <th style={{ textAlign: 'right', color: '#0284c7' }}>Directly Sold (-)</th>
+                      <th style={{ textAlign: 'right', color: '#15803d' }}>Live Yard Balance</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rawMaterialsStock.map(rm => {
+                      const dec = (rm.unit === 'Bags' || rm.unit === 'Blocks') ? 0 : 3;
+                      return (
+                        <tr key={rm.id}>
+                          <td style={{ fontWeight: '700' }}>{rm.material_name}</td>
+                          <td>{rm.unit}</td>
+                          <td style={{ textAlign: 'right', fontWeight: '700', color: '#16a34a' }}>+ {rm.totalPurchased.toFixed(dec)}</td>
+                          <td style={{ textAlign: 'right', fontWeight: '700', color: '#b45309' }}>- {rm.totalConsumedInProduction.toFixed(dec)}</td>
+                          <td style={{ textAlign: 'right', fontWeight: '700', color: '#0284c7' }}>- {rm.totalDirectlySold.toFixed(dec)}</td>
+                          <td style={{ textAlign: 'right', fontWeight: '900', color: rm.currentBalance >= 0 ? '#15803d' : '#dc2626' }}>
+                            {rm.currentBalance.toFixed(dec)} {rm.unit}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           {/* Purchases Log */}
           <div className="section-header-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
             <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1902,10 +1960,10 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
               <tbody>
                 {filteredPurchases.map(pv => (
                   <tr key={pv.id}>
-                    <td style={{ fontWeight: '600' }}>{formatDisplayDate(pv.date)}</td>
-                    <td style={{ fontWeight: '700' }}>{pv.voucher_id || '-'}</td>
-                    <td>{pv.vendor_name}</td>
-                    <td style={{ fontWeight: '600' }}>{pv.material_name}</td>
+                    <td style={{ fontWeight: '600' }}>{formatDisplayDate(pv.inward_date || pv.date)}</td>
+                    <td style={{ fontWeight: '700' }}>{pv.inward_id || pv.voucher_id || '-'}</td>
+                    <td>{pv.vendor_name_snapshot || pv.vendor_name}</td>
+                    <td style={{ fontWeight: '600' }}>{pv.material_name_snapshot || pv.material_name}</td>
                     <td style={{ textAlign: 'right', fontWeight: '700' }}>{pv.quantity} {pv.unit}</td>
                     <td style={{ textAlign: 'right', fontWeight: '800' }}>{formatINR(pv.total_amount)}</td>
                     <td style={{ textAlign: 'center' }}>

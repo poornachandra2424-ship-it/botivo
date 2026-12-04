@@ -1,7 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { dbAdapter } from '../db/dbAdapter';
-import { Plus, Edit3, Trash2, Package, Save, X, Layers, AlertCircle } from 'lucide-react';
-import { matchProductToStock, computeRawMaterialsStock, computeFinishedGoodsStock, getProductStockBadge } from '../utils/stockEngine';
+import { Plus, Edit3, Trash2, Package, Save, X, Layers, AlertCircle, Split } from 'lucide-react';
+import {
+  cleanStr,
+  isProductMaterialNameMismatch,
+  computeRawMaterialsStock,
+  computeFinishedGoodsStock,
+  getProductStockBadge
+} from '../utils/stockEngine';
 
 export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
   const [products, setProducts] = useState([]);
@@ -21,7 +27,8 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
     gst_percentage: '18',
     item_type: 'FINISHED_GOOD',
     linked_mould_id: '',
-    linked_raw_material_id: ''
+    linked_raw_material_id: '__CREATE_OWN__',
+    material_unit: 'Ton'
   });
 
   useEffect(() => {
@@ -65,22 +72,30 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
       default_basic_cost: '',
       gst_percentage: '18',
       item_type: 'FINISHED_GOOD',
-      linked_mould_id: moulds.length > 0 ? moulds[0].id : '',
-      linked_raw_material_id: rawMaterials.length > 0 ? rawMaterials[0].id : ''
+      linked_mould_id: '',
+      // NEVER default to rawMaterials[0] (M-Sand) — always default to own dedicated inventory domain
+      linked_raw_material_id: '__CREATE_OWN__',
+      material_unit: 'Ton'
     });
     setIsFormOpen(true);
   };
 
   const handleOpenEdit = (product) => {
     setEditingProduct(product);
+    const linkedRaw = product.linked_raw_material_id
+      ? rawMaterials.find(r => r.id === product.linked_raw_material_id)
+      : null;
     setFormData({
       product_name: product.product_name || '',
       hsn_code: product.hsn_code || '',
-      default_basic_cost: product.default_basic_cost ? product.default_basic_cost.toString() : '',
+      default_basic_cost: product.default_basic_cost !== undefined && product.default_basic_cost !== ''
+        ? product.default_basic_cost.toString()
+        : '',
       gst_percentage: product.gst_percentage !== undefined ? product.gst_percentage.toString() : '18',
       item_type: product.item_type || 'FINISHED_GOOD',
       linked_mould_id: product.linked_mould_id || '',
-      linked_raw_material_id: product.linked_raw_material_id || ''
+      linked_raw_material_id: product.linked_raw_material_id || '__CREATE_OWN__',
+      material_unit: linkedRaw?.unit || product.unit || 'Ton'
     });
     setIsFormOpen(true);
   };
@@ -93,7 +108,8 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    if (!formData.product_name.trim()) {
+    const trimmedName = formData.product_name.trim();
+    if (!trimmedName) {
       onNotify("Product Name is required", "error");
       return;
     }
@@ -107,36 +123,192 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
       return;
     }
 
-    const payload = {
-      product_name: formData.product_name.trim(),
-      hsn_code: formData.hsn_code.trim(),
-      default_basic_cost: cost,
-      gst_percentage: parseInt(formData.gst_percentage, 10),
-      item_type: formData.item_type,
-      linked_mould_id: formData.item_type === 'FINISHED_GOOD' ? formData.linked_mould_id : null,
-      linked_raw_material_id: formData.item_type === 'RAW_MATERIAL' ? formData.linked_raw_material_id : null
-    };
+    let finalRawMaterialId = null;
+    let finalUnit = 'Blocks';
 
     try {
+      if (formData.item_type === 'RAW_MATERIAL') {
+        if (formData.linked_raw_material_id === '__CREATE_OWN__' || !formData.linked_raw_material_id) {
+          // Check if an unlinked RawMaterials entry with the exact same name already exists
+          const exactExisting = rawMaterials.find(r => cleanStr(r.material_name) === cleanStr(trimmedName));
+          const alreadyUsedByOther = exactExisting && products.some(
+            p => p.id !== editingProduct?.id && p.linked_raw_material_id === exactExisting.id
+          );
+
+          if (exactExisting && !alreadyUsedByOther) {
+            finalRawMaterialId = exactExisting.id;
+            finalUnit = exactExisting.unit || formData.material_unit || 'Ton';
+          } else {
+            const newMat = {
+              id: dbAdapter.generateId(),
+              material_name: trimmedName,
+              unit: formData.material_unit || 'Ton',
+              default_gst_rate: String(formData.gst_percentage || '5'),
+              description: `Dedicated purchase & sales inventory for ${trimmedName}`
+            };
+            await dbAdapter.query('RawMaterials', 'insert', newMat);
+            finalRawMaterialId = newMat.id;
+            finalUnit = newMat.unit;
+          }
+        } else {
+          // Linking to a chosen RawMaterials entry: prevent accidental merge with mismatched name or another product
+          const chosenMat = rawMaterials.find(r => r.id === formData.linked_raw_material_id);
+          const otherProductsUsingIt = products.filter(
+            p => p.id !== editingProduct?.id && p.linked_raw_material_id === formData.linked_raw_material_id
+          );
+
+          if (chosenMat && isProductMaterialNameMismatch(trimmedName, chosenMat.material_name)) {
+            const proceed = window.confirm(
+              `Warning: "${trimmedName}" does not match "${chosenMat.material_name}". Linking them will merge their stock together.\n\nClick OK only if they are the exact same material, or Cancel to choose "Create Dedicated Own Inventory" instead.`
+            );
+            if (!proceed) return;
+          } else if (otherProductsUsingIt.length > 0) {
+            const otherNames = otherProductsUsingIt.map(p => p.product_name).join(', ');
+            const proceed = window.confirm(
+              `"${chosenMat?.material_name || 'This material'}" is already linked to product "${otherNames}". Linking two products to one material combines their inventory.\n\nClick OK to share inventory, or Cancel to separate them.`
+            );
+            if (!proceed) return;
+          }
+
+          finalRawMaterialId = formData.linked_raw_material_id;
+          finalUnit = chosenMat?.unit || 'Ton';
+        }
+      } else if (formData.item_type === 'FINISHED_GOOD') {
+        const chosenMould = moulds.find(m => m.id === formData.linked_mould_id);
+        finalUnit = chosenMould?.unit || 'Blocks';
+      } else {
+        finalUnit = 'Unit';
+      }
+
+      const payload = {
+        product_name: trimmedName,
+        hsn_code: formData.hsn_code.trim(),
+        default_basic_cost: cost,
+        gst_percentage: parseInt(formData.gst_percentage, 10),
+        item_type: formData.item_type,
+        unit: finalUnit,
+        linked_mould_id: formData.item_type === 'FINISHED_GOOD' ? (formData.linked_mould_id || null) : null,
+        linked_raw_material_id: formData.item_type === 'RAW_MATERIAL' ? finalRawMaterialId : null
+      };
+
+      let savedProductId = editingProduct?.id;
       if (editingProduct) {
         await dbAdapter.query('ProductCatalog', 'update', {
           id: editingProduct.id,
           ...payload
         });
-        onNotify("Product updated successfully", "success");
+        onNotify("Product & dedicated inventory link updated!", "success");
       } else {
+        savedProductId = dbAdapter.generateId();
         await dbAdapter.query('ProductCatalog', 'insert', {
-          id: dbAdapter.generateId(),
+          id: savedProductId,
           ...payload
         });
-        onNotify("Product created successfully", "success");
+        onNotify(
+          formData.item_type === 'RAW_MATERIAL'
+            ? `"${trimmedName}" created with its own Purchase & Sales inventory (${finalUnit})!`
+            : "Product created successfully",
+          "success"
+        );
       }
+
+      // Sync existing InvoiceItems for this product so past sales reflect the updated inventory link
+      if (savedProductId && editingProduct) {
+        const itemsToFix = invoiceItems.filter(it => it.product_id === savedProductId);
+        const nextStockType = formData.item_type === 'RAW_MATERIAL'
+          ? 'RAW_MATERIAL'
+          : formData.item_type === 'FINISHED_GOOD'
+            ? 'FINISHED_GOOD'
+            : 'GENERAL';
+        const nextRefId = formData.item_type === 'RAW_MATERIAL'
+          ? finalRawMaterialId
+          : formData.item_type === 'FINISHED_GOOD'
+            ? (formData.linked_mould_id || null)
+            : savedProductId;
+
+        for (const it of itemsToFix) {
+          if (it.stock_type !== nextStockType || (nextRefId && it.linked_ref_id !== nextRefId)) {
+            await dbAdapter.query('InvoiceItems', 'update', {
+              id: it.id,
+              stock_type: nextStockType,
+              linked_ref_id: nextRefId
+            });
+          }
+        }
+      }
+
       setIsFormOpen(false);
-      loadProducts();
+      await loadProducts();
       if (onSave && !isFirstRun) onSave();
     } catch (err) {
       console.error(err);
       onNotify("Failed to save product", "error");
+    }
+  };
+
+  /**
+   * Separates a product that was previously merged into another RawMaterial (e.g. "40mm" linked to "M-Sand")
+   * into its own independent RawMaterials inventory domain, and re-links matching PurchaseVouchers & InvoiceItems.
+   */
+  const handleSeparateProductInventory = async (product) => {
+    const confirmSep = window.confirm(
+      `Give "${product.product_name}" its own separate Purchase & Sales Inventory?\n\nThis will create a dedicated "${product.product_name}" entry in Purchases & Yard Stock so it never mixes with M-Sand or other products.`
+    );
+    if (!confirmSep) return;
+
+    try {
+      const pNameClean = cleanStr(product.product_name);
+      let ownMat = rawMaterials.find(
+        r => cleanStr(r.material_name) === pNameClean && r.id !== product.linked_raw_material_id
+      );
+
+      if (!ownMat) {
+        ownMat = {
+          id: dbAdapter.generateId(),
+          material_name: product.product_name.trim(),
+          unit: product.unit || 'Ton',
+          default_gst_rate: String(product.gst_percentage || '5'),
+          description: `Dedicated purchase & sales inventory for ${product.product_name.trim()}`
+        };
+        await dbAdapter.query('RawMaterials', 'insert', ownMat);
+      }
+
+      await dbAdapter.query('ProductCatalog', 'update', {
+        id: product.id,
+        item_type: 'RAW_MATERIAL',
+        unit: ownMat.unit || 'Ton',
+        linked_raw_material_id: ownMat.id
+      });
+
+      // Re-point InvoiceItems belonging to this product
+      const matchingInvItems = invoiceItems.filter(
+        it => it.product_id === product.id || cleanStr(it.product_name_snapshot) === pNameClean
+      );
+      for (const it of matchingInvItems) {
+        await dbAdapter.query('InvoiceItems', 'update', {
+          id: it.id,
+          stock_type: 'RAW_MATERIAL',
+          linked_ref_id: ownMat.id
+        });
+      }
+
+      // Re-point PurchaseVouchers whose snapshot name matches this product
+      const matchingVouchers = purchaseVouchers.filter(
+        v => cleanStr(v.material_name_snapshot) === pNameClean && v.raw_material_id !== ownMat.id
+      );
+      for (const v of matchingVouchers) {
+        await dbAdapter.query('PurchaseVouchers', 'update', {
+          id: v.id,
+          raw_material_id: ownMat.id
+        });
+      }
+
+      onNotify(`"${product.product_name}" now has its own dedicated inventory domain!`, "success");
+      await loadProducts();
+      if (onSave && !isFirstRun) onSave();
+    } catch (err) {
+      console.error(err);
+      onNotify("Failed to separate product inventory", "error");
     }
   };
 
@@ -156,13 +328,27 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
     }
   };
 
+  // Detect any products that are currently sharing or mismatched onto another raw material
+  const rawLinkUsageCounts = {};
+  products.forEach(p => {
+    if (p.item_type === 'RAW_MATERIAL' && p.linked_raw_material_id) {
+      rawLinkUsageCounts[p.linked_raw_material_id] = (rawLinkUsageCounts[p.linked_raw_material_id] || 0) + 1;
+    }
+  });
+
+  const formatQty = (val, unit) => {
+    const num = Number(val) || 0;
+    if (unit === 'Bags' || unit === 'Blocks') return num.toLocaleString('en-IN', { maximumFractionDigits: 0 });
+    return num.toFixed(3);
+  };
+
   return (
     <div className="products-container">
       <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px'}}>
         <div>
           <h2 style={{fontSize: '1.25rem', fontWeight: '700', margin: 0}}>Global Goods & Services Index</h2>
           <p style={{ margin: '4px 0 0 0', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-            Configure saleable finished goods and traded raw materials with auto stock synchronization
+            Each product maintains its own dedicated inventory domain — purchases add stock and sales invoices deduct stock automatically
           </p>
         </div>
         {!isFormOpen && (
@@ -176,7 +362,7 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
       {isFormOpen && (
         <div className="form-section">
           <div className="form-section-title">
-            <span>{editingProduct ? 'Modify Product Properties' : 'Register New Goods / Service'}</span>
+            <span>{editingProduct ? 'Modify Product & Inventory Domain' : 'Register New Goods / Traded Material'}</span>
             <button className="btn btn-secondary" onClick={() => setIsFormOpen(false)} style={{padding: '4px'}}>
               <X size={16} />
             </button>
@@ -190,7 +376,7 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
                   name="product_name" 
                   value={formData.product_name} 
                   onChange={handleInputChange} 
-                  placeholder="e.g. 6-Inch Solid Concrete Block or M-Sand" 
+                  placeholder="e.g. 6-Inch Solid Block, P-Sand, or 40mm Aggregate" 
                   required
                 />
               </div>
@@ -202,13 +388,13 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
                   name="hsn_code" 
                   value={formData.hsn_code} 
                   onChange={handleInputChange} 
-                  placeholder="e.g. 6810 (Blocks) or 2505 (Sand)" 
+                  placeholder="e.g. 6810 (Blocks), 2505 (Sand), 2517 (40mm/Jelly)" 
                   required
                 />
               </div>
 
               <div className="form-group">
-                <label>Default Base Cost (₹) *</label>
+                <label>Default Selling Base Cost (₹) *</label>
                 <input 
                   type="number" 
                   step="0.01"
@@ -224,7 +410,7 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
                 <label>GST Rate % *</label>
                 <select name="gst_percentage" value={formData.gst_percentage} onChange={handleInputChange}>
                   <option value="0">0% (Exempt)</option>
-                  <option value="5">5% (Aggregates & Sand)</option>
+                  <option value="5">5% (Sand, 40mm & Aggregates)</option>
                   <option value="12">12% (Concrete Pavers / Blocks)</option>
                   <option value="18">18% (Standard Blocks / Goods)</option>
                   <option value="28">28% (Cement)</option>
@@ -232,7 +418,7 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
               </div>
             </div>
 
-            {/* Classification & Stock Synchronization */}
+            {/* Classification & Dedicated Inventory Domain */}
             <div style={{ 
               marginTop: '16px', 
               padding: '14px', 
@@ -242,13 +428,13 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
             }}>
               <div style={{ fontWeight: '700', fontSize: '0.85rem', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <Layers size={16} color="var(--accent)" />
-                <span>Live Inventory Sync Type</span>
+                <span>Dedicated Inventory Domain (No Cross-Product Merging)</span>
               </div>
 
               <div className="form-grid-2col" style={{ gap: '12px' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '600', marginBottom: '4px' }}>
-                    Item Classification
+                    Inventory Type
                   </label>
                   <select 
                     name="item_type" 
@@ -257,9 +443,9 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
                     className="input-field"
                     style={{ fontSize: '0.85rem', fontWeight: '600' }}
                   >
-                    <option value="FINISHED_GOOD">🧱 Finished Good (Solid Block / Paver)</option>
-                    <option value="RAW_MATERIAL">🪨 Raw Material (M-Sand / 6mm / Cement / Dust)</option>
-                    <option value="GENERAL">📦 General Item / Other Service</option>
+                    <option value="FINISHED_GOOD">🧱 Manufactured Block / Paver (Mould Ready Stock)</option>
+                    <option value="RAW_MATERIAL">🪨 Purchased &amp; Traded Material (Own Inventory: P-Sand, 40mm, etc.)</option>
+                    <option value="GENERAL">📦 General Service / Non-Stock Item</option>
                   </select>
                 </div>
 
@@ -276,7 +462,7 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
                         className="input-field"
                         style={{ fontSize: '0.85rem' }}
                       >
-                        <option value="">-- Auto-detect by Product Name --</option>
+                        <option value="">-- Match by Exact Product Name --</option>
                         {moulds.map(m => (
                           <option key={m.id} value={m.id}>
                             {m.block_name} (1 Punch = {m.blocks_per_punch} {m.unit || 'Blocks'})
@@ -287,24 +473,58 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
                   )}
 
                   {formData.item_type === 'RAW_MATERIAL' && (
-                    <div>
-                      <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '600', marginBottom: '4px' }}>
-                        Link to Raw Material (Deducts Yard Stock on Billing)
-                      </label>
-                      <select 
-                        name="linked_raw_material_id" 
-                        value={formData.linked_raw_material_id} 
-                        onChange={handleInputChange}
-                        className="input-field"
-                        style={{ fontSize: '0.85rem' }}
-                      >
-                        <option value="">-- Auto-detect by Product Name --</option>
-                        {rawMaterials.map(r => (
-                          <option key={r.id} value={r.id}>
-                            {r.material_name} ({r.unit})
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '600', marginBottom: '4px' }}>
+                          Purchase &amp; Yard Inventory Link (1-to-1)
+                        </label>
+                        <select 
+                          name="linked_raw_material_id" 
+                          value={formData.linked_raw_material_id} 
+                          onChange={handleInputChange}
+                          className="input-field"
+                          style={{ fontSize: '0.85rem', fontWeight: '600' }}
+                        >
+                          <option value="__CREATE_OWN__">
+                            ✨ Create Own Dedicated Inventory ({formData.product_name.trim() || 'This Product'})
                           </option>
-                        ))}
-                      </select>
+                          {rawMaterials.map(r => {
+                            const usedByOther = products.find(
+                              op => op.id !== editingProduct?.id && op.linked_raw_material_id === r.id
+                            );
+                            return (
+                              <option key={r.id} value={r.id}>
+                                {usedByOther
+                                  ? `⚠️ ${r.material_name} (${r.unit}) — Already used by "${usedByOther.product_name}"`
+                                  : `✅ Link to Purchase Material: ${r.material_name} (${r.unit})`}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+
+                      {formData.linked_raw_material_id === '__CREATE_OWN__' && (
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '600', marginBottom: '4px' }}>
+                            Inventory Unit (Used in Purchases &amp; Billing)
+                          </label>
+                          <select
+                            name="material_unit"
+                            value={formData.material_unit}
+                            onChange={handleInputChange}
+                            className="input-field"
+                            style={{ fontSize: '0.85rem' }}
+                          >
+                            <option value="Ton">Ton (Metric Ton)</option>
+                            <option value="Bags">Bags (50kg)</option>
+                            <option value="Load">Load / Tipper</option>
+                            <option value="Cft">Cft (Cubic Feet)</option>
+                            <option value="Brass">Brass</option>
+                            <option value="Kg">Kg</option>
+                            <option value="Litre">Litre</option>
+                          </select>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -337,11 +557,11 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
               <th style={{width: '50px', textAlign: 'center'}}><Package size={16} /></th>
               <th>Description of Goods</th>
               <th>HSN Code</th>
-              <th>Inventory Link</th>
-              <th style={{textAlign: 'right'}}>Live Stock</th>
+              <th>Own Inventory Domain</th>
+              <th style={{textAlign: 'right'}}>Live Yard / Ready Stock</th>
               <th style={{textAlign: 'right'}}>Default Base Rate</th>
               <th style={{textAlign: 'center'}}>GST</th>
-              <th style={{width: '100px', textAlign: 'center'}}>Actions</th>
+              <th style={{width: '120px', textAlign: 'center'}}>Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -354,12 +574,23 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
             ) : (
               products.map(p => {
                 const badge = getProductStockBadge(p, moulds, rawMaterials, rawStockMap, finishedStockMap);
+                const linkedRaw = p.linked_raw_material_id
+                  ? rawMaterials.find(r => r.id === p.linked_raw_material_id)
+                  : null;
+                const isSharedOrMismatched = p.item_type === 'RAW_MATERIAL' && (
+                  !linkedRaw ||
+                  (rawLinkUsageCounts[linkedRaw.id] || 0) > 1 ||
+                  isProductMaterialNameMismatch(p.product_name, linkedRaw.material_name)
+                );
+
                 return (
                   <tr key={p.id}>
                     <td style={{textAlign: 'center', color: 'var(--text-muted)'}}>
                       <Package size={16} />
                     </td>
-                    <td><strong>{p.product_name}</strong></td>
+                    <td>
+                      <strong>{p.product_name}</strong>
+                    </td>
                     <td><code style={{background: 'var(--bg-tertiary)', padding: '2px 6px', borderRadius: '4px'}}>{p.hsn_code}</code></td>
                     <td>
                       {badge.type === 'FINISHED_GOOD' ? (
@@ -371,32 +602,83 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
                           fontSize: '0.74rem', 
                           fontWeight: '700' 
                         }}>
-                          🧱 Finished Good ({badge.refName})
+                          🧱 Mould: {badge.refName}
                         </span>
                       ) : badge.type === 'RAW_MATERIAL' ? (
-                        <span style={{ 
-                          background: 'rgba(217, 119, 6, 0.12)', 
-                          color: '#b45309', 
-                          padding: '3px 8px', 
-                          borderRadius: '6px', 
-                          fontSize: '0.74rem', 
-                          fontWeight: '700' 
-                        }}>
-                          🪨 Raw Material ({badge.refName})
-                        </span>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
+                          <span style={{ 
+                            background: isSharedOrMismatched ? 'rgba(220, 38, 38, 0.12)' : 'rgba(217, 119, 6, 0.12)', 
+                            color: isSharedOrMismatched ? '#dc2626' : '#b45309', 
+                            padding: '3px 8px', 
+                            borderRadius: '6px', 
+                            fontSize: '0.74rem', 
+                            fontWeight: '700' 
+                          }}>
+                            {isSharedOrMismatched ? '⚠️' : '🪨'} Inv: {badge.refName} ({badge.unit})
+                          </span>
+                          {isSharedOrMismatched && (
+                            <button
+                              type="button"
+                              onClick={() => handleSeparateProductInventory(p)}
+                              style={{
+                                background: '#fef3c7',
+                                color: '#92400e',
+                                border: '1px solid #f59e0b',
+                                borderRadius: '6px',
+                                padding: '2px 8px',
+                                fontSize: '0.7rem',
+                                fontWeight: '700',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px'
+                              }}
+                              title="Separate this product into its own Purchase & Sales inventory domain"
+                            >
+                              <Split size={12} /> Separate Into Own Inventory
+                            </button>
+                          )}
+                        </div>
+                      ) : p.item_type === 'RAW_MATERIAL' ? (
+                        <button
+                          type="button"
+                          onClick={() => handleSeparateProductInventory(p)}
+                          style={{
+                            background: '#fef3c7',
+                            color: '#92400e',
+                            border: '1px solid #f59e0b',
+                            borderRadius: '6px',
+                            padding: '3px 8px',
+                            fontSize: '0.72rem',
+                            fontWeight: '700',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px'
+                          }}
+                        >
+                          <AlertCircle size={12} /> Create Own Inventory
+                        </button>
                       ) : (
-                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem' }}>General</span>
+                        <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem' }}>General (Non-Stock)</span>
                       )}
                     </td>
                     <td style={{textAlign: 'right'}}>
                       {badge.available !== null ? (
-                        <span style={{
-                          fontWeight: '800',
-                          color: badge.available > 0 ? '#16a34a' : '#dc2626',
-                          fontSize: '0.88rem'
-                        }}>
-                          {badge.available.toLocaleString('en-IN')} {badge.unit}
-                        </span>
+                        <div>
+                          <span style={{
+                            fontWeight: '800',
+                            color: badge.available > 0 ? '#16a34a' : '#dc2626',
+                            fontSize: '0.88rem'
+                          }}>
+                            {formatQty(badge.available, badge.unit)} {badge.unit}
+                          </span>
+                          {badge.type === 'RAW_MATERIAL' && (
+                            <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                              Bought: +{formatQty(badge.purchased, badge.unit)} | Sold/Used: -{formatQty((badge.sold || 0) + (badge.consumed || 0), badge.unit)}
+                            </div>
+                          )}
+                        </div>
                       ) : (
                         <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem' }}>-</span>
                       )}
