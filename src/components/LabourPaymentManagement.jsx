@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { dbAdapter } from '../db/dbAdapter';
 import ExcelJS from 'exceljs';
+import { compareNewestFirst } from '../utils/sortUtils';
 import { 
   Users, 
   UserPlus, 
@@ -901,7 +902,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
         (a.notes && a.notes.toLowerCase().includes(advanceSearch.toLowerCase()));
       const matchType = advanceTypeFilter === 'ALL' || a.type === advanceTypeFilter;
       return matchSearch && matchType;
-    }).sort((a, b) => new Date(b.date) - new Date(a.date));
+    }).sort((a, b) => compareNewestFirst(a, b, ['date'], ['id']));
   }, [advances, advanceSearch, advanceTypeFilter]);
 
   const filteredSettlements = useMemo(() => {
@@ -913,7 +914,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
         s.worker_name.toLowerCase().includes(statementSearch.toLowerCase()) ||
         (s.slip_id && s.slip_id.toLowerCase().includes(statementSearch.toLowerCase()));
       return matchWorker && matchFreq && matchMonth && matchSearch;
-    }).sort((a, b) => new Date(b.payment_date) - new Date(a.payment_date));
+    }).sort((a, b) => compareNewestFirst(a, b, ['payment_date'], ['slip_id']));
   }, [settlements, statementWorkerFilter, statementFreqFilter, statementMonthFilter, statementSearch]);
 
   // Unique months available in settlements
@@ -965,7 +966,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
         });
       });
 
-    return list.sort((a, b) => new Date(b.date) - new Date(a.date));
+    return list.sort((a, b) => compareNewestFirst(a, b, ['date'], ['slip_id']));
   }, [passbookWorker, advances, settlements]);
 
   // Summary Metrics

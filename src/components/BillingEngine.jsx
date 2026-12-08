@@ -1706,22 +1706,15 @@ export default function BillingEngine({ onNotify, editingInvoice = null, onClear
             {currentConstructorStock && currentConstructorStock.type !== 'GENERAL' && (
               <div style={{ marginTop: '6px', fontSize: '0.76rem', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                 {currentConstructorStock.type === 'FINISHED_GOOD' ? (
-                  <>
-                    <span style={{ 
-                      background: currentConstructorStock.available > 0 ? '#dcfce7' : '#fee2e2', 
-                      color: currentConstructorStock.available > 0 ? '#15803d' : '#b91c1c',
-                      padding: '2px 8px', 
-                      borderRadius: '6px', 
-                      fontWeight: '700' 
-                    }}>
-                      📦 Ready Stock: {currentConstructorStock.available.toLocaleString('en-IN')} {currentConstructorStock.unit}
-                    </span>
-                    {currentConstructorStock.inProcess > 0 && (
-                      <span style={{ color: '#b45309', fontSize: '0.72rem', fontWeight: '600' }}>
-                        (⏳ Curing: {currentConstructorStock.inProcess.toLocaleString('en-IN')})
-                      </span>
-                    )}
-                  </>
+                  <span style={{ 
+                    background: currentConstructorStock.available > 0 ? '#dcfce7' : '#fee2e2', 
+                    color: currentConstructorStock.available > 0 ? '#15803d' : '#b91c1c',
+                    padding: '2px 8px', 
+                    borderRadius: '6px', 
+                    fontWeight: '700' 
+                  }}>
+                    📦 Ready Stock: {currentConstructorStock.available.toLocaleString('en-IN')} {currentConstructorStock.unit}
+                  </span>
                 ) : (
                   <span style={{ 
                     background: currentConstructorStock.available > 0 ? '#dbeafe' : '#fee2e2', 

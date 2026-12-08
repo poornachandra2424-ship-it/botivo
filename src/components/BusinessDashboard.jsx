@@ -28,7 +28,8 @@ import {
   Eye
 } from 'lucide-react';
 import InvoicePreviewModal from './InvoicePreviewModal';
-import { computeRawMaterialsStock, cleanStr } from '../utils/stockEngine';
+import { computeRawMaterialsStock, computeFinishedGoodsStock, cleanStr } from '../utils/stockEngine';
+import { compareNewestFirst } from '../utils/sortUtils';
 
 // Format INR Currency
 function formatINR(val) {
@@ -360,7 +361,7 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
           statusInfo
         };
       })
-      .sort((a, b) => new Date(b.invoice_date) - new Date(a.invoice_date));
+      .sort((a, b) => compareNewestFirst(a, b, ['invoice_date'], ['invoice_number']));
   }, [invoices, startDate, endDate, customerMap]);
 
   // Sales Status Filtered List
@@ -555,7 +556,7 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
   const filteredProductions = useMemo(() => {
     return productions
       .filter(p => isDateInRange(p.date))
-      .sort((a, b) => new Date(b.date) - new Date(a.date));
+      .sort((a, b) => compareNewestFirst(a, b, ['date'], ['id']));
   }, [productions, startDate, endDate]);
 
   // Group productions by factory week (Monday - Sunday)
@@ -667,10 +668,14 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
     return computeRawMaterialsStock(rawMaterials, purchases, productions, invoiceItems, products);
   }, [rawMaterials, purchases, productions, invoiceItems, products]);
 
+  const { stockList: finishedGoodsSummary } = useMemo(() => {
+    return computeFinishedGoodsStock(moulds, productions, transfers, invoiceItems, products);
+  }, [moulds, productions, transfers, invoiceItems, products]);
+
   const filteredPurchases = useMemo(() => {
     return purchases
       .filter(pv => isDateInRange(pv.inward_date || pv.date))
-      .sort((a, b) => new Date(b.inward_date || b.date || 0) - new Date(a.inward_date || a.date || 0));
+      .sort((a, b) => compareNewestFirst(a, b, ['inward_date', 'date'], ['inward_id', 'voucher_id']));
   }, [purchases, startDate, endDate]);
 
   const purchasesSummary = useMemo(() => {
@@ -721,19 +726,19 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
   const filteredExpenses = useMemo(() => {
     return expenses
       .filter(e => isDateInRange(e.expense_date))
-      .sort((a, b) => new Date(b.expense_date) - new Date(a.expense_date));
+      .sort((a, b) => compareNewestFirst(a, b, ['expense_date'], ['expense_id']));
   }, [expenses, startDate, endDate]);
 
   const filteredLabourSettlements = useMemo(() => {
     return labourSettlements
       .filter(s => isDateInRange(s.payment_date))
-      .sort((a, b) => new Date(b.payment_date) - new Date(a.payment_date));
+      .sort((a, b) => compareNewestFirst(a, b, ['payment_date'], ['slip_id']));
   }, [labourSettlements, startDate, endDate]);
 
   const filteredAdvances = useMemo(() => {
     return workerAdvances
       .filter(a => isDateInRange(a.advance_date))
-      .sort((a, b) => new Date(b.advance_date) - new Date(a.advance_date));
+      .sort((a, b) => compareNewestFirst(a, b, ['advance_date', 'date'], ['id']));
   }, [workerAdvances, startDate, endDate]);
 
   const expenditureSummary = useMemo(() => {
@@ -1630,11 +1635,25 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
             padding: '18px', 
             marginBottom: '20px' 
           }}>
-            <div style={{ fontWeight: '800', fontSize: '1rem', marginBottom: '14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ fontWeight: '800', fontSize: '1rem', marginBottom: '14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
               <span>🏗️ Cumulative Raw Material Consumption ({periodLabel})</span>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                Total Punched: <strong>{formatNumber(productionPeriodSummary.totalBlocks)} Blocks</strong> ({formatNumber(productionPeriodSummary.totalPunches)} punches)
-              </span>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                {Object.entries(productionPeriodSummary.mouldMap).map(([mName, mStat]) => (
+                  <span
+                    key={mName}
+                    style={{
+                      fontSize: '0.74rem',
+                      color: '#0369a1',
+                      background: 'rgba(2, 132, 199, 0.08)',
+                      border: '1px solid rgba(2, 132, 199, 0.2)',
+                      padding: '2px 8px',
+                      borderRadius: '6px'
+                    }}
+                  >
+                    {mName}: <strong>{formatNumber(mStat.blocks)}</strong> ({formatNumber(mStat.punches)}p)
+                  </span>
+                ))}
+              </div>
             </div>
 
             <div className="dashboard-material-cards" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
@@ -1753,33 +1772,31 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
                     </span>
                   </div>
 
-                  {/* Production Stats Row */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '12px' }}>
-                    <div style={{ background: 'var(--bg-primary)', padding: '10px', borderRadius: '8px', textAlign: 'center', border: '1px solid var(--border-color)' }}>
-                      <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: '700' }}>PUNCHES DONE</div>
-                      <div style={{ fontSize: '1.25rem', fontWeight: '900', color: 'var(--text-primary)', marginTop: '2px' }}>
-                        {formatNumber(w.punches)}
-                      </div>
-                    </div>
-
-                    <div style={{ background: 'var(--bg-primary)', padding: '10px', borderRadius: '8px', textAlign: 'center', border: '1px solid var(--border-color)' }}>
-                      <div style={{ fontSize: '0.7rem', color: '#0369a1', fontWeight: '700' }}>BLOCKS PUNCHED</div>
-                      <div style={{ fontSize: '1.25rem', fontWeight: '900', color: '#0284c7', marginTop: '2px' }}>
-                        {formatNumber(w.blocksProduced)}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Mould breakdown badges */}
+                  {/* Per-Block Production Breakdown (each block size shown separately, never pooled) */}
                   <div style={{ marginBottom: '12px' }}>
-                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '700', marginBottom: '4px' }}>
-                      OUTPUT SIZES PUNCHED:
+                    <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '700', marginBottom: '6px' }}>
+                      PER-BLOCK PUNCHES &amp; READY STOCK ADDED:
                     </div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                       {Object.keys(w.byMould).map(mName => (
-                        <span key={mName} style={{ background: 'rgba(2, 132, 199, 0.08)', color: '#0369a1', border: '1px solid rgba(2, 132, 199, 0.2)', padding: '2px 7px', borderRadius: '4px', fontSize: '0.72rem', fontWeight: '700' }}>
-                          {mName}: {formatNumber(w.byMould[mName].blocks)} ({w.byMould[mName].punches}p)
-                        </span>
+                        <div
+                          key={mName}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            background: 'var(--bg-primary)',
+                            border: '1px solid var(--border-color)',
+                            padding: '7px 10px',
+                            borderRadius: '8px',
+                            fontSize: '0.78rem'
+                          }}
+                        >
+                          <strong style={{ color: 'var(--text-primary)' }}>{mName}</strong>
+                          <span style={{ color: '#0284c7', fontWeight: '800' }}>
+                            {formatNumber(w.byMould[mName].punches)}p ➔ {formatNumber(w.byMould[mName].blocks)} Ready
+                          </span>
+                        </div>
                       ))}
                     </div>
                   </div>
@@ -1836,8 +1853,8 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
                     <td style={{ textAlign: 'right', fontWeight: '600', color: '#b45309' }}>{p.msand_tons_used || 0}</td>
                     <td style={{ textAlign: 'right', fontWeight: '600' }}>{p.aggregate_6mm_used || 0}</td>
                     <td>
-                      <span style={{ background: '#fef3c7', color: '#92400e', padding: '2px 7px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: '700' }}>
-                        ⏳ Curing Yard
+                      <span style={{ background: '#dcfce7', color: '#166534', padding: '2px 7px', borderRadius: '6px', fontSize: '0.72rem', fontWeight: '700' }}>
+                        ✅ Ready Stock
                       </span>
                     </td>
                   </tr>
@@ -2154,26 +2171,29 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
                 </div>
               </div>
 
-              {/* Box 2: Production & Stock Generated */}
+              {/* Box 2: Per-Block Production & Live Ready Stock */}
               <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '16px' }}>
                 <div style={{ fontWeight: '800', fontSize: '0.95rem', color: '#d97706', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <Hammer size={16} /> 2. Production & Yard Stock
+                  <Hammer size={16} /> 2. Per-Block Production &amp; Ready Stock
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.85rem' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Total Machine Punches:</span>
-                    <strong>{formatNumber(productionPeriodSummary.totalPunches)} Punches</strong>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Gross Blocks Produced:</span>
-                    <strong style={{ color: '#0284c7' }}>{formatNumber(productionPeriodSummary.totalBlocks)} Blocks</strong>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Shifted to Ready Stock:</span>
-                    <strong style={{ color: '#16a34a' }}>+ {formatNumber(productionPeriodSummary.totalShifted)} Blocks</strong>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Cement Consumed in Yard:</span>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '0.84rem' }}>
+                  {finishedGoodsSummary.map(inv => {
+                    const periodStat = productionPeriodSummary.mouldMap[inv.block_name] || { punches: 0, blocks: 0 };
+                    return (
+                      <div key={inv.id || inv.mould_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                        <span style={{ color: 'var(--text-secondary)' }}>{inv.block_name}:</span>
+                        <span style={{ textAlign: 'right' }}>
+                          <strong style={{ color: '#0284c7' }}>{formatNumber(periodStat.punches)}p ({formatNumber(periodStat.blocks)})</strong>
+                          {' • '}
+                          <strong style={{ color: inv.currentReadyToSell >= 0 ? '#16a34a' : '#dc2626' }}>
+                            Ready: {formatNumber(inv.currentReadyToSell)}
+                          </strong>
+                        </span>
+                      </div>
+                    );
+                  })}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px dashed var(--border-color)', paddingTop: '6px' }}>
+                    <span style={{ color: 'var(--text-secondary)' }}>Cement Consumed (Period):</span>
                     <strong style={{ color: '#4f46e5' }}>{formatNumber(productionPeriodSummary.cementBags)} Bags</strong>
                   </div>
                 </div>

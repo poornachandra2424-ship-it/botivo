@@ -372,7 +372,7 @@ export function computeRawMaterialsStock(
 
 /**
  * Computes live Finished Goods Stock statement:
- * Total Punched -> Curing Yard In-Process -> Shifted to Ready Stock -> Less Invoiced Sales = Available Ready Stock
+ * Daily Production Punched (+) -> Direct Ready Stock -> Less Breakage (-) -> Less Invoiced Sales (-) = Available Ready Stock
  */
 export function computeFinishedGoodsStock(
   moulds = [],
@@ -411,7 +411,7 @@ export function computeFinishedGoodsStock(
   const stockList = moulds.map(m => {
     const mNameClean = cleanStr(m.block_name);
 
-    // 1. Total Punched Produced Gross
+    // 1. Total Punched Produced Gross (pushes directly to Ready Stock)
     const prods = dailyProductions.filter(p => {
       if (p.mould_id) return p.mould_id === m.id;
       const pNameClean = cleanStr(p.block_name);
@@ -420,17 +420,17 @@ export function computeFinishedGoodsStock(
     const totalPunches = prods.reduce((sum, p) => sum + (parseFloat(p.punches_count) || 0), 0);
     const totalProduced = prods.reduce((sum, p) => sum + (parseFloat(p.total_produced_blocks) || 0), 0);
 
-    // 2. Transfers from In-Process Curing to Ready Stock
+    // 2. Any recorded breakage / damage (optional legacy records; production goes directly to Ready Stock)
     const trans = stockTransfers.filter(t => {
       if (t.mould_id) return t.mould_id === m.id;
       const tNameClean = cleanStr(t.block_name);
       return tNameClean && tNameClean === mNameClean;
     });
-    const totalReadyShifted = trans.reduce((sum, t) => sum + (parseFloat(t.ready_blocks_transferred) || 0), 0);
     const totalDamage = trans.reduce((sum, t) => sum + (parseFloat(t.damage_blocks) || 0), 0);
 
-    // 3. Current In-Process Curing Yard Stock
-    const currentInProcess = Math.max(0, totalProduced - totalReadyShifted - totalDamage);
+    // 3. No separate Curing Yard hold step: all net produced blocks go directly to Ready Stock
+    const totalReadyShifted = Math.max(0, totalProduced - totalDamage);
+    const currentInProcess = 0;
 
     // 4. Total Billed / Dispatched in Sales Invoices
     const totalSoldInvoiced = soldByMouldId[m.id] || 0;

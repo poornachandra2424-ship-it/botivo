@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { dbAdapter } from '../db/dbAdapter';
 import ExcelJS from 'exceljs';
 import { computeRawMaterialsStock } from '../utils/stockEngine';
+import { compareNewestFirst } from '../utils/sortUtils';
 import { 
   Truck, 
   Plus, 
@@ -1133,7 +1134,7 @@ export default function PurchaseManagement({ onNotify, onSave }) {
       if (!matchId && !matchVeh && !matchVen && !matchMat) return false;
     }
     return true;
-  });
+  }).sort((a, b) => compareNewestFirst(a, b, ['inward_date'], ['inward_id']));
 
   // Displayed vouchers: slice to 50 if LAST_50 selected
   const displayedVouchers = periodFilter === 'LAST_50' ? filteredVouchers.slice(0, 50) : filteredVouchers;

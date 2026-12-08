@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { dbAdapter } from '../db/dbAdapter';
 import ExcelJS from 'exceljs';
+import { compareNewestFirst } from '../utils/sortUtils';
 import { 
   Wallet, 
   Plus, 
@@ -657,7 +658,7 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
       if (!matchId && !matchItem && !matchCat && !matchAsset && !matchPaidTo) return false;
     }
     return true;
-  });
+  }).sort((a, b) => compareNewestFirst(a, b, ['expense_date'], ['expense_id']));
 
   // Displayed expenses: slice to 50 if LAST_50 selected
   const displayedExpenses = periodFilter === 'LAST_50' ? filteredExpenses.slice(0, 50) : filteredExpenses;

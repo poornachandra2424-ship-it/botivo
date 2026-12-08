@@ -5,6 +5,7 @@ import {
   Download, Filter, FolderOpen, Eye, Edit3, Trash2, Search, AlertTriangle 
 } from 'lucide-react';
 import InvoicePreviewModal from './InvoicePreviewModal';
+import { compareNewestFirst } from '../utils/sortUtils';
 
 export default function StatementOfInvoices({ onNotify, onEditInvoice }) {
   const [dateRangeType, setDateRangeType] = useState('last_month');
@@ -27,11 +28,9 @@ export default function StatementOfInvoices({ onNotify, onEditInvoice }) {
         dbAdapter.query('CustomerMaster', 'select')
       ]);
 
-      const sortedHeaders = (headers || []).sort((a, b) => {
-        const dDiff = new Date(b.invoice_date || 0) - new Date(a.invoice_date || 0);
-        if (dDiff !== 0) return dDiff;
-        return (b.invoice_number || '').localeCompare(a.invoice_number || '');
-      });
+      const sortedHeaders = (headers || []).sort((a, b) =>
+        compareNewestFirst(a, b, ['invoice_date'], ['invoice_number'])
+      );
       setInvoices(sortedHeaders);
       setCustomers(custs || []);
     } catch (err) {
@@ -126,7 +125,7 @@ export default function StatementOfInvoices({ onNotify, onEditInvoice }) {
           const matchCust = selectedCustomer === 'all' || inv.customer_id === selectedCustomer;
           return inRange && matchCust;
         })
-        .sort((a, b) => new Date(a.invoice_date) - new Date(b.invoice_date));
+        .sort((a, b) => compareNewestFirst(a, b, ['invoice_date'], ['invoice_number']));
 
       const workbook = new ExcelJS.Workbook();
       const ws = workbook.addWorksheet('Sales Statement');

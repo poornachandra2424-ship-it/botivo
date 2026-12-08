@@ -7,6 +7,7 @@ import {
   matchProductToStock,
   cleanStr
 } from '../utils/stockEngine';
+import { compareNewestFirst } from '../utils/sortUtils';
 import { 
   Hammer, 
   Layers, 
@@ -471,15 +472,15 @@ export default function ProductionManagement({ onNotify, onSave }) {
       
       // SHEET 1: Finished Goods Stock
       const wsFinished = workbook.addWorksheet('Finished Goods Stock');
-      wsFinished.mergeCells('A1:H1');
+      wsFinished.mergeCells('A1:G1');
       wsFinished.getCell('A1').value = `${company?.company_name || 'Botivo Factory'} - Finished Goods Stock Statement`;
       wsFinished.getCell('A1').font = { size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
       wsFinished.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0284C7' } };
       wsFinished.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
       wsFinished.getRow(1).height = 30;
 
-      wsFinished.mergeCells('A2:H2');
-      wsFinished.getCell('A2').value = `Generated: ${getTodayString()} | Concrete Blocks & Pavers (Production -> Curing -> Ready Stock -> Invoiced Sales)`;
+      wsFinished.mergeCells('A2:G2');
+      wsFinished.getCell('A2').value = `Generated: ${getTodayString()} | Direct Production to Ready Stock -> Invoiced Sales`;
       wsFinished.getCell('A2').font = { size: 10, italic: true };
       wsFinished.getCell('A2').alignment = { horizontal: 'center' };
       wsFinished.getRow(2).height = 20;
@@ -488,9 +489,8 @@ export default function ProductionManagement({ onNotify, onSave }) {
         'Block / Product Type',
         'Blocks / Punch',
         'Total Punches',
-        'Gross Produced (+)',
-        'In-Process (Curing)',
-        'Shifted to Ready (+)',
+        'Produced to Ready (+)',
+        'Breakage / Loss (-)',
         'Invoiced / Dispatched (-)',
         'Available Ready Stock'
       ];
@@ -508,8 +508,7 @@ export default function ProductionManagement({ onNotify, onSave }) {
           `1 = ${inv.blocks_per_punch} ${inv.unit}`,
           inv.totalPunches,
           inv.totalProduced,
-          inv.currentInProcess,
-          inv.totalReadyShifted,
+          inv.totalDamage,
           inv.totalSoldInvoiced,
           inv.currentReadyToSell
         ]);
@@ -517,7 +516,7 @@ export default function ProductionManagement({ onNotify, onSave }) {
       });
 
       wsFinished.columns.forEach((col, idx) => {
-        col.width = [25, 18, 16, 20, 20, 20, 22, 22][idx] || 18;
+        col.width = [25, 18, 16, 22, 20, 22, 22][idx] || 18;
       });
 
       // SHEET 2: Raw Materials Yard Stock
@@ -583,7 +582,7 @@ export default function ProductionManagement({ onNotify, onSave }) {
     }
   };
 
-  // Filtered Production Logs
+  // Filtered Production Logs (strictly newest date on top, same-day newest first)
   const filteredProductionLogs = useMemo(() => {
     return productionLogs.filter(p => {
       const matchMould = prodFilterMould === 'ALL' || p.mould_id === prodFilterMould || p.block_name === prodFilterMould;
@@ -592,24 +591,8 @@ export default function ProductionManagement({ onNotify, onSave }) {
         (p.notes && p.notes.toLowerCase().includes(prodSearch.toLowerCase())) ||
         (p.machine_name && p.machine_name.toLowerCase().includes(prodSearch.toLowerCase()));
       return matchMould && matchSearch;
-    }).sort((a, b) => new Date(b.date) - new Date(a.date));
+    }).sort((a, b) => compareNewestFirst(a, b, ['date'], ['id']));
   }, [productionLogs, prodFilterMould, prodSearch]);
-
-  // Filtered Transfers Logs
-  const filteredTransferLogs = useMemo(() => {
-    return transferLogs.filter(t => {
-      return !transSearch ||
-        t.block_name.toLowerCase().includes(transSearch.toLowerCase()) ||
-        (t.notes && t.notes.toLowerCase().includes(transSearch.toLowerCase()));
-    }).sort((a, b) => new Date(b.date) - new Date(a.date));
-  }, [transferLogs, transSearch]);
-
-  // Total Metrics across all moulds
-  const totalProducedAcrossProducts = inventorySummary.reduce((sum, i) => sum + (i.totalProduced || 0), 0);
-  const totalInProcessAcrossProducts = inventorySummary.reduce((sum, i) => sum + (i.currentInProcess || 0), 0);
-  const totalReadyAcrossProducts = inventorySummary.reduce((sum, i) => sum + (i.currentReadyToSell || 0), 0);
-  const totalDamageAcrossProducts = inventorySummary.reduce((sum, i) => sum + (i.totalDamage || 0), 0);
-  const totalSoldAcrossProducts = inventorySummary.reduce((sum, i) => sum + (i.totalSoldInvoiced || 0), 0);
 
   // Currently selected mould stock item
   const selectedMouldStock = useMemo(() => {
@@ -640,74 +623,36 @@ export default function ProductionManagement({ onNotify, onSave }) {
               Production & Stock Management
             </h2>
             <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
-              Punches to Blocks Auto-Calculator, In-Process Curing Yard & Ready-to-Sell Stock Tracking
+              Daily Punching pushes directly to per-block Ready-to-Sell Stock (4", 6", 8" tracked separately)
             </div>
           </div>
         </div>
 
-        {/* Top Summary Badges: Transparent Stock Reconciliation */}
+        {/* Per-Mould Ready Stock Badges (never combined across different block sizes) */}
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          <div style={{ 
-            background: 'var(--bg-secondary)', 
-            padding: '6px 12px', 
-            borderRadius: '10px', 
-            border: '1px solid var(--border-color)',
-            textAlign: 'right'
-          }}>
-            <div style={{ fontSize: '0.68rem', color: '#0369a1', textTransform: 'uppercase', fontWeight: '700' }}>
-              🔨 Total Punched (Gross)
-            </div>
-            <div style={{ fontSize: '1.1rem', fontWeight: '800', color: '#0284c7' }}>
-              {totalProducedAcrossProducts.toLocaleString('en-IN')} <span style={{ fontSize: '0.7rem', fontWeight: '500' }}>Blocks</span>
-            </div>
-          </div>
-
-          <div style={{ 
-            background: 'var(--bg-secondary)', 
-            padding: '6px 12px', 
-            borderRadius: '10px', 
-            border: '1px solid var(--border-color)',
-            textAlign: 'right'
-          }}>
-            <div style={{ fontSize: '0.68rem', color: '#d97706', textTransform: 'uppercase', fontWeight: '700' }}>
-              ⏳ In-Process (Curing Yard)
-            </div>
-            <div style={{ fontSize: '1.1rem', fontWeight: '800', color: '#b45309' }}>
-              {totalInProcessAcrossProducts.toLocaleString('en-IN')} <span style={{ fontSize: '0.7rem', fontWeight: '500' }}>Blocks</span>
-            </div>
-          </div>
-
-          <div style={{ 
-            background: 'var(--bg-secondary)', 
-            padding: '6px 12px', 
-            borderRadius: '10px', 
-            border: '1px solid var(--border-color)',
-            textAlign: 'right'
-          }}>
-            <div style={{ fontSize: '0.68rem', color: '#16a34a', textTransform: 'uppercase', fontWeight: '700' }}>
-              ✅ Ready-to-Sell Stock
-            </div>
-            <div style={{ fontSize: '1.1rem', fontWeight: '800', color: '#15803d' }}>
-              {totalReadyAcrossProducts.toLocaleString('en-IN')} <span style={{ fontSize: '0.7rem', fontWeight: '500' }}>Blocks</span>
-            </div>
-          </div>
-
-          {totalDamageAcrossProducts > 0 && (
-            <div style={{ 
-              background: 'var(--bg-secondary)', 
-              padding: '6px 12px', 
-              borderRadius: '10px', 
-              border: '1px solid var(--border-color)',
-              textAlign: 'right'
-            }}>
-              <div style={{ fontSize: '0.68rem', color: '#dc2626', textTransform: 'uppercase', fontWeight: '700' }}>
-                ⚠️ Breakage / Loss
+          {inventorySummary.map(inv => (
+            <div
+              key={inv.id || inv.mould_id}
+              style={{
+                background: 'var(--bg-secondary)',
+                padding: '6px 12px',
+                borderRadius: '10px',
+                border: '1px solid var(--border-color)',
+                textAlign: 'right',
+                minWidth: '130px'
+              }}
+            >
+              <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: '700' }}>
+                🧱 {inv.block_name} Ready
               </div>
-              <div style={{ fontSize: '1.1rem', fontWeight: '800', color: '#dc2626' }}>
-                {totalDamageAcrossProducts.toLocaleString('en-IN')} <span style={{ fontSize: '0.7rem', fontWeight: '500' }}>Blocks</span>
+              <div style={{ fontSize: '1.08rem', fontWeight: '800', color: inv.currentReadyToSell >= 0 ? '#15803d' : '#dc2626' }}>
+                {inv.currentReadyToSell.toLocaleString('en-IN')} <span style={{ fontSize: '0.7rem', fontWeight: '500' }}>{inv.unit}</span>
+              </div>
+              <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)' }}>
+                {inv.totalPunches.toLocaleString('en-IN')} punches • {inv.totalProduced.toLocaleString('en-IN')} produced
               </div>
             </div>
-          )}
+          ))}
         </div>
       </div>
 
@@ -742,29 +687,6 @@ export default function ProductionManagement({ onNotify, onSave }) {
         >
           <Hammer size={17} />
           <span>Daily Punching Entry</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('transfer')}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '12px 18px',
-            background: activeSubTab === 'transfer' ? 'var(--accent)' : 'transparent',
-            color: activeSubTab === 'transfer' ? '#fff' : 'var(--text-secondary)',
-            border: 'none',
-            borderRadius: '8px 8px 0 0',
-            fontWeight: activeSubTab === 'transfer' ? '700' : '500',
-            cursor: 'pointer',
-            fontSize: '0.9rem',
-            whiteSpace: 'nowrap',
-            flexShrink: 0
-          }}
-        >
-          <Boxes size={17} />
-          <span>Bundling & Shift to Ready Stock</span>
         </button>
 
         <button
@@ -880,11 +802,7 @@ export default function ProductionManagement({ onNotify, onSave }) {
                         alignItems: 'center'
                       }}>
                         <span style={{ color: '#0369a1', fontWeight: '700' }}>
-                          🔨 Total Punched: <strong>{selectedMouldStock.totalProduced.toLocaleString('en-IN')}</strong>
-                        </span>
-                        <span>•</span>
-                        <span style={{ color: '#b45309', fontWeight: '700' }}>
-                          ⏳ In Curing: <strong>{selectedMouldStock.currentInProcess.toLocaleString('en-IN')}</strong>
+                          🔨 Total Punched: <strong>{selectedMouldStock.totalProduced.toLocaleString('en-IN')}</strong> ({selectedMouldStock.totalPunches.toLocaleString('en-IN')} punches)
                         </span>
                         <span>•</span>
                         <span style={{ color: '#15803d', fontWeight: '700' }}>
@@ -1245,67 +1163,17 @@ export default function ProductionManagement({ onNotify, onSave }) {
                               )}
                             </td>
                             <td>
-                              {!inv ? (
-                                <span style={{ 
-                                  padding: '2px 7px', 
-                                  borderRadius: '6px', 
-                                  fontSize: '0.72rem', 
-                                  fontWeight: '700',
-                                  background: '#fef3c7',
-                                  color: '#b45309'
-                                }}>
-                                  ⏳ Recorded
-                                </span>
-                              ) : inv.currentInProcess === 0 && inv.totalReadyShifted > 0 ? (
-                                <span style={{ 
-                                  padding: '2px 7px', 
-                                  borderRadius: '6px', 
-                                  fontSize: '0.72rem', 
-                                  fontWeight: '700',
-                                  background: '#dcfce7',
-                                  color: '#166534',
-                                  whiteSpace: 'nowrap'
-                                }}>
-                                  ✅ All Shifted to Ready
-                                </span>
-                              ) : inv.totalReadyShifted > 0 && inv.currentInProcess > 0 ? (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                  <span style={{ 
-                                    padding: '2px 6px', 
-                                    borderRadius: '5px', 
-                                    fontSize: '0.68rem', 
-                                    fontWeight: '700',
-                                    background: '#e0f2fe',
-                                    color: '#0369a1',
-                                    whiteSpace: 'nowrap'
-                                  }}>
-                                    🔄 {inv.totalReadyShifted.toLocaleString('en-IN')} Shifted to Ready
-                                  </span>
-                                  <span style={{ 
-                                    padding: '2px 6px', 
-                                    borderRadius: '5px', 
-                                    fontSize: '0.68rem', 
-                                    fontWeight: '700',
-                                    background: '#fef3c7',
-                                    color: '#b45309',
-                                    whiteSpace: 'nowrap'
-                                  }}>
-                                    ⏳ {inv.currentInProcess.toLocaleString('en-IN')} in Curing
-                                  </span>
-                                </div>
-                              ) : (
-                                <span style={{ 
-                                  padding: '2px 7px', 
-                                  borderRadius: '6px', 
-                                  fontSize: '0.72rem', 
-                                  fontWeight: '700',
-                                  background: '#fef3c7',
-                                  color: '#b45309',
-                                  whiteSpace: 'nowrap'
-                                }}>
-                                  ⏳ In Curing Yard
-                                </span>
-                              )}
+                              <span style={{ 
+                                padding: '2px 7px', 
+                                borderRadius: '6px', 
+                                fontSize: '0.72rem', 
+                                fontWeight: '700',
+                                background: '#dcfce7',
+                                color: '#166534',
+                                whiteSpace: 'nowrap'
+                              }}>
+                                ✅ Added to Ready Stock
+                              </span>
                             </td>
                             <td>
                               <button
@@ -1333,254 +1201,7 @@ export default function ProductionManagement({ onNotify, onSave }) {
       )}
 
       {/* ========================================================================= */}
-      {/* SUB-TAB 2: BUNDLING & SHIFT TO READY-TO-SELL STOCK                         */}
-      {/* ========================================================================= */}
-      {activeSubTab === 'transfer' && (
-        <div style={{ animation: 'fadeIn 0.2s ease-in-out' }}>
-          
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '28px' }}>
-            
-            {/* Shift Form */}
-            <div className="form-section" style={{ 
-              borderRadius: '12px', 
-              width: '100%',
-              boxSizing: 'border-box'
-            }}>
-              <h3 style={{ margin: '0 0 18px 0', fontSize: '1.15rem', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Boxes size={20} color="#16a34a" />
-                Shift Cured Blocks to Ready Stock
-              </h3>
-
-              <form onSubmit={handleSaveTransfer}>
-                
-                {/* 1. Select Block Type & Live Available Banner Grid */}
-                <div className="form-grid-2col" style={{ marginBottom: '16px', alignItems: 'center' }}>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px' }}>
-                      Select Block / Product *
-                    </label>
-                    <select
-                      className="input-field"
-                      value={transMouldId || (activeTransMould?.id || '')}
-                      onChange={(e) => setTransMouldId(e.target.value)}
-                      required
-                      style={{ fontSize: '1rem', fontWeight: '600' }}
-                    >
-                      {moulds.map(m => (
-                        <option key={m.id} value={m.id}>{m.block_name}</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {/* Live In-Process Available Banner */}
-                  <div style={{ 
-                    background: '#fef3c7', 
-                    border: '1px solid #fde68a', 
-                    padding: '12px 18px', 
-                    borderRadius: '10px',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center'
-                  }}>
-                    <div>
-                      <div style={{ fontSize: '0.75rem', color: '#92400e', fontWeight: '700' }}>
-                        CURRENT IN-PROCESS (CURING YARD)
-                      </div>
-                      <div style={{ fontSize: '0.72rem', color: '#b45309', marginTop: '2px' }}>
-                        Ready to be bundled & moved to finished goods
-                      </div>
-                    </div>
-                    <div style={{ fontSize: '1.4rem', fontWeight: '900', color: '#b45309' }}>
-                      {activeInProcessAvailable.toLocaleString('en-IN')} <span style={{ fontSize: '0.8rem' }}>Blocks</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Date, Quantity to Ready Stock & Curing Breakage Grid */}
-                <div className="form-grid" style={{ marginBottom: '16px' }}>
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px' }}>
-                      Transfer / Bundling Date *
-                    </label>
-                    <input 
-                      type="date" 
-                      className="input-field" 
-                      value={transDate} 
-                      onChange={(e) => setTransDate(e.target.value)} 
-                      required 
-                    />
-                  </div>
-
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px', color: '#15803d' }}>
-                      Quantity to Ready Stock (Finished Goods) *
-                    </label>
-                    <input 
-                      type="number" 
-                      min="1"
-                      step="1"
-                      className="input-field" 
-                      placeholder="e.g. 4800"
-                      value={readyBlocksTransferred} 
-                      onChange={(e) => setReadyBlocksTransferred(e.target.value)} 
-                      required 
-                      style={{ fontSize: '1.15rem', fontWeight: '800', borderColor: '#86efac' }}
-                    />
-                  </div>
-
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px', color: '#dc2626' }}>
-                      Curing Breakage / Loss
-                    </label>
-                    <input 
-                      type="number" 
-                      min="0"
-                      step="1"
-                      className="input-field" 
-                      placeholder="0"
-                      value={damageBlocks} 
-                      onChange={(e) => setDamageBlocks(e.target.value)} 
-                      style={{ fontSize: '1.05rem', fontWeight: '700', borderColor: '#fca5a5' }}
-                    />
-                  </div>
-                </div>
-
-                {/* Remaining In-Process projection & Yard Remarks Grid */}
-                <div className="form-grid-2col" style={{ marginBottom: '18px', alignItems: 'center' }}>
-                  <div style={{ 
-                    background: 'var(--bg-primary)', 
-                    padding: '12px 16px', 
-                    borderRadius: '8px',
-                    border: '1px solid var(--border-color)',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    fontSize: '0.85rem'
-                  }}>
-                    <span style={{ color: 'var(--text-secondary)' }}>Remaining In Curing Yard After This:</span>
-                    <strong style={{ color: '#0284c7', fontSize: '1.1rem' }}>
-                      {projectedRemainingInProcess.toLocaleString('en-IN')} Blocks
-                    </strong>
-                  </div>
-
-                  <div>
-                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px' }}>
-                      Yard Location / Bundling Remarks
-                    </label>
-                    <input 
-                      type="text" 
-                      className="input-field" 
-                      placeholder="e.g. Stacked in Yard Section A, Tank 2 cleared"
-                      value={transNotes} 
-                      onChange={(e) => setTransNotes(e.target.value)} 
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  style={{ 
-                    width: '100%', 
-                    padding: '13px', 
-                    fontSize: '1rem', 
-                    fontWeight: '800', 
-                    display: 'flex', 
-                    alignItems: 'center', 
-                    justifyContent: 'center', 
-                    gap: '6px',
-                    background: 'linear-gradient(135deg, #16a34a, #15803d)',
-                    boxShadow: '0 4px 12px rgba(22, 163, 74, 0.35)'
-                  }}
-                >
-                  <CheckCircle size={18} /> Confirm Shift to Ready Stock
-                </button>
-              </form>
-            </div>
-
-            {/* Shift History Log */}
-            <div style={{ 
-              background: 'var(--bg-secondary)', 
-              padding: '24px', 
-              borderRadius: '12px', 
-              border: '1px solid var(--border-color)',
-              width: '100%',
-              boxSizing: 'border-box'
-            }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
-                <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <CheckCircle size={18} color="#16a34a" />
-                  Ready Stock Transfer Log ({filteredTransferLogs.length})
-                </h3>
-
-                <input 
-                  type="text"
-                  className="input-field"
-                  placeholder="Search transfers..."
-                  value={transSearch}
-                  onChange={(e) => setTransSearch(e.target.value)}
-                  style={{ width: '180px', padding: '6px 10px', fontSize: '0.82rem' }}
-                />
-              </div>
-
-              {filteredTransferLogs.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: '50px 10px', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
-                  No stock transfers recorded yet. Once cured, shift blocks here to make them ready for sale.
-                </div>
-              ) : (
-                <div style={{ overflowX: 'auto', width: '100%' }}>
-                  <table className="table" style={{ width: '100%', fontSize: '0.85rem' }}>
-                    <thead>
-                      <tr>
-                        <th>Date</th>
-                        <th>Block Type</th>
-                        <th style={{ textAlign: 'right', color: '#16a34a' }}>Ready Shifted</th>
-                        <th style={{ textAlign: 'right', color: '#dc2626' }}>Breakage / Loss</th>
-                        <th>Remarks</th>
-                        <th>Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredTransferLogs.map(log => (
-                        <tr key={log.id}>
-                          <td style={{ whiteSpace: 'nowrap' }}>{formatDisplayDate(log.date)}</td>
-                          <td style={{ fontWeight: '700' }}>{log.block_name}</td>
-                          <td style={{ textAlign: 'right', fontWeight: '800', color: '#16a34a' }}>
-                            + {log.ready_blocks_transferred.toLocaleString('en-IN')}
-                          </td>
-                          <td style={{ textAlign: 'right', fontWeight: '700', color: log.damage_blocks > 0 ? '#dc2626' : 'var(--text-secondary)' }}>
-                            {log.damage_blocks > 0 ? `- ${log.damage_blocks}` : '0'}
-                          </td>
-                          <td style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                            {log.notes || '-'}
-                          </td>
-                          <td>
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              onClick={() => handleDeleteTransfer(log)}
-                              style={{ padding: '3px 7px', color: '#dc2626' }}
-                              title="Delete Record"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-
-          </div>
-
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* ========================================================================= */}
-      {/* SUB-TAB 3: UNIFIED FACTORY LIVE STOCK STATEMENT                            */}
+      {/* SUB-TAB 2: UNIFIED FACTORY LIVE STOCK STATEMENT                           */}
       {/* ========================================================================= */}
       {activeSubTab === 'inventory' && (
         <div style={{ animation: 'fadeIn 0.2s ease-in-out' }}>
@@ -1592,7 +1213,7 @@ export default function ProductionManagement({ onNotify, onSave }) {
                 Unified Factory Live Stock Statement
               </h3>
               <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                Real-Time Synchronized Yard Inventory: Purchases Inward (+) ➔ Daily Production Mix Consumed (-) ➔ Curing Yard ➔ Ready Stock (+) ➔ Invoiced Sales Dispatches (-)
+                Real-Time Synchronized Yard Inventory: Daily Production (+) ➔ Per-Block Ready Stock ➔ Less Sales Billed (-)
               </div>
             </div>
 
@@ -1606,31 +1227,21 @@ export default function ProductionManagement({ onNotify, onSave }) {
             </button>
           </div>
 
-          {/* Top KPI Metrics Row */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '14px', marginBottom: '24px' }}>
-            <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '14px' }}>
-              <div style={{ fontSize: '0.72rem', color: '#b45309', fontWeight: '700' }}>⏳ IN-PROCESS (CURING)</div>
-              <div style={{ fontSize: '1.5rem', fontWeight: '900', color: '#b45309', marginTop: '4px' }}>
-                {inventorySummary.reduce((sum, i) => sum + (i.currentInProcess || 0), 0).toLocaleString('en-IN')}
+          {/* Per-Block Ready Stock KPI Cards (4", 6", 8" never merged) */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '14px', marginBottom: '24px' }}>
+            {inventorySummary.map(inv => (
+              <div key={inv.id || inv.mould_id} style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '14px' }}>
+                <div style={{ fontSize: '0.72rem', color: inv.currentReadyToSell >= 0 ? '#16a34a' : '#dc2626', fontWeight: '700', textTransform: 'uppercase' }}>
+                  🧱 {inv.block_name}
+                </div>
+                <div style={{ fontSize: '1.45rem', fontWeight: '900', color: inv.currentReadyToSell >= 0 ? '#15803d' : '#dc2626', marginTop: '4px' }}>
+                  {inv.currentReadyToSell.toLocaleString('en-IN')} <span style={{ fontSize: '0.75rem', fontWeight: '600' }}>{inv.unit}</span>
+                </div>
+                <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                  {inv.totalPunches.toLocaleString('en-IN')} punches • Billed: {inv.totalSoldInvoiced.toLocaleString('en-IN')}
+                </div>
               </div>
-              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '2px' }}>Blocks curing in yard</div>
-            </div>
-
-            <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '14px' }}>
-              <div style={{ fontSize: '0.72rem', color: '#16a34a', fontWeight: '700' }}>✅ READY-TO-SELL STOCK</div>
-              <div style={{ fontSize: '1.5rem', fontWeight: '900', color: '#15803d', marginTop: '4px' }}>
-                {inventorySummary.reduce((sum, i) => sum + (i.currentReadyToSell || 0), 0).toLocaleString('en-IN')}
-              </div>
-              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '2px' }}>Available to dispatch</div>
-            </div>
-
-            <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '14px' }}>
-              <div style={{ fontSize: '0.72rem', color: '#0284c7', fontWeight: '700' }}>🚚 INVOICED SALES</div>
-              <div style={{ fontSize: '1.5rem', fontWeight: '900', color: '#0369a1', marginTop: '4px' }}>
-                {inventorySummary.reduce((sum, i) => sum + (i.totalSoldInvoiced || 0), 0).toLocaleString('en-IN')}
-              </div>
-              <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '2px' }}>Blocks billed out</div>
-            </div>
+            ))}
 
             {/* Cement KPI */}
             {(() => {
@@ -1638,7 +1249,7 @@ export default function ProductionManagement({ onNotify, onSave }) {
               return (
                 <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '14px' }}>
                   <div style={{ fontSize: '0.72rem', color: '#6366f1', fontWeight: '700' }}>🧱 CEMENT IN YARD</div>
-                  <div style={{ fontSize: '1.5rem', fontWeight: '900', color: '#4f46e5', marginTop: '4px' }}>
+                  <div style={{ fontSize: '1.45rem', fontWeight: '900', color: '#4f46e5', marginTop: '4px' }}>
                     {(cement?.currentBalance || 0).toLocaleString('en-IN')}
                   </div>
                   <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '2px' }}>Bags available</div>
@@ -1652,7 +1263,7 @@ export default function ProductionManagement({ onNotify, onSave }) {
               return (
                 <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '14px' }}>
                   <div style={{ fontSize: '0.72rem', color: '#d97706', fontWeight: '700' }}>🏖️ M-SAND IN YARD</div>
-                  <div style={{ fontSize: '1.5rem', fontWeight: '900', color: '#b45309', marginTop: '4px' }}>
+                  <div style={{ fontSize: '1.45rem', fontWeight: '900', color: '#b45309', marginTop: '4px' }}>
                     {(msand?.currentBalance || 0).toFixed(2)}
                   </div>
                   <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '2px' }}>Tons available</div>
@@ -1666,7 +1277,7 @@ export default function ProductionManagement({ onNotify, onSave }) {
               return (
                 <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '14px' }}>
                   <div style={{ fontSize: '0.72rem', color: '#0d9488', fontWeight: '700' }}>🪨 6MM JELLY IN YARD</div>
-                  <div style={{ fontSize: '1.5rem', fontWeight: '900', color: '#0f766e', marginTop: '4px' }}>
+                  <div style={{ fontSize: '1.45rem', fontWeight: '900', color: '#0f766e', marginTop: '4px' }}>
                     {(agg?.currentBalance || 0).toFixed(2)}
                   </div>
                   <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '2px' }}>Tons available</div>
@@ -1686,10 +1297,10 @@ export default function ProductionManagement({ onNotify, onSave }) {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
               <div>
                 <h4 style={{ margin: 0, fontSize: '1.1rem', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span>🧱 Finished Goods Stock Statement (Concrete Blocks & Pavers)</span>
+                  <span>🧱 Finished Goods Stock Statement (Each Block Size Separate)</span>
                 </h4>
                 <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                  Production Punches ➔ Curing Yard ➔ Shifted to Ready ➔ Less Sales Invoices Billed = Ready Stock
+                  Daily Production Punched Directly to Ready Stock (+) ➔ Less Sales Invoices Billed (-) = Net Ready Stock
                 </div>
               </div>
             </div>
@@ -1723,12 +1334,12 @@ export default function ProductionManagement({ onNotify, onSave }) {
                     </span>
                   </div>
 
-                  {/* 3 Metric Grid */}
+                  {/* 3 Metric Grid (Direct to Ready) */}
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px', marginBottom: '10px' }}>
-                    <div style={{ background: '#fef3c7', padding: '8px 4px', borderRadius: '8px', textAlign: 'center' }}>
-                      <div style={{ fontSize: '0.65rem', color: '#92400e', fontWeight: '700' }}>⏳ CURING</div>
-                      <div style={{ fontSize: '1.05rem', fontWeight: '900', color: '#b45309', marginTop: '2px' }}>
-                        {inv.currentInProcess.toLocaleString('en-IN')}
+                    <div style={{ background: '#f0f9ff', padding: '8px 4px', borderRadius: '8px', textAlign: 'center' }}>
+                      <div style={{ fontSize: '0.65rem', color: '#0369a1', fontWeight: '700' }}>🔨 PRODUCED</div>
+                      <div style={{ fontSize: '1.05rem', fontWeight: '900', color: '#0284c7', marginTop: '2px' }}>
+                        {inv.totalProduced.toLocaleString('en-IN')}
                       </div>
                     </div>
 
@@ -1750,9 +1361,10 @@ export default function ProductionManagement({ onNotify, onSave }) {
                   </div>
 
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.74rem', color: 'var(--text-secondary)', borderTop: '1px solid var(--border-color)', paddingTop: '8px' }}>
-                    <span>Punched: <strong>{inv.totalProduced.toLocaleString('en-IN')}</strong></span>
-                    <span>Shifted: <strong>{inv.totalReadyShifted.toLocaleString('en-IN')}</strong></span>
-                    <span>Loss: <strong style={{ color: inv.totalDamage > 0 ? '#dc2626' : 'inherit' }}>{inv.totalDamage}</strong></span>
+                    <span>Total Punches: <strong>{inv.totalPunches.toLocaleString('en-IN')}</strong></span>
+                    {inv.totalDamage > 0 && (
+                      <span>Breakage: <strong style={{ color: '#dc2626' }}>{inv.totalDamage}</strong></span>
+                    )}
                   </div>
                 </div>
               ))}
@@ -1766,9 +1378,7 @@ export default function ProductionManagement({ onNotify, onSave }) {
                     <th>Product / Block Name</th>
                     <th>Punch Ratio</th>
                     <th style={{ textAlign: 'right' }}>Punches Done</th>
-                    <th style={{ textAlign: 'right' }}>Gross Produced (+)</th>
-                    <th style={{ textAlign: 'right', color: '#b45309' }}>In Curing Yard</th>
-                    <th style={{ textAlign: 'right', color: '#0369a1' }}>Shifted to Ready (+)</th>
+                    <th style={{ textAlign: 'right' }}>Direct Ready Produced (+)</th>
                     <th style={{ textAlign: 'right', color: '#0284c7' }}>Billed in Sales (-)</th>
                     <th style={{ textAlign: 'right', color: '#dc2626' }}>Damage (-)</th>
                     <th style={{ textAlign: 'right', color: '#16a34a' }}>Net Ready Stock Available</th>
@@ -1781,13 +1391,7 @@ export default function ProductionManagement({ onNotify, onSave }) {
                       <td style={{ fontWeight: '700' }}>{inv.block_name}</td>
                       <td>1 = {inv.blocks_per_punch} {inv.unit}</td>
                       <td style={{ textAlign: 'right', fontWeight: '600' }}>{inv.totalPunches.toLocaleString('en-IN')}</td>
-                      <td style={{ textAlign: 'right', fontWeight: '700' }}>{inv.totalProduced.toLocaleString('en-IN')}</td>
-                      <td style={{ textAlign: 'right', fontWeight: '800', color: '#b45309' }}>
-                        {inv.currentInProcess.toLocaleString('en-IN')}
-                      </td>
-                      <td style={{ textAlign: 'right', fontWeight: '700', color: '#0369a1' }}>
-                        + {inv.totalReadyShifted.toLocaleString('en-IN')}
-                      </td>
+                      <td style={{ textAlign: 'right', fontWeight: '700', color: '#0369a1' }}>+ {inv.totalProduced.toLocaleString('en-IN')}</td>
                       <td style={{ textAlign: 'right', fontWeight: '700', color: '#0284c7' }}>
                         - {inv.totalSoldInvoiced.toLocaleString('en-IN')}
                       </td>
