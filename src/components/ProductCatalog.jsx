@@ -431,8 +431,8 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
                 <span>Dedicated Inventory Domain (No Cross-Product Merging)</span>
               </div>
 
-              <div className="form-grid-2col" style={{ gap: '12px' }}>
-                <div>
+              <div className="form-grid-2col" style={{ gap: '12px', alignItems: 'start' }}>
+                <div style={{ minWidth: 0, width: '100%' }}>
                   <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '600', marginBottom: '4px' }}>
                     Inventory Type
                   </label>
@@ -441,31 +441,31 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
                     value={formData.item_type} 
                     onChange={handleInputChange}
                     className="input-field"
-                    style={{ fontSize: '0.85rem', fontWeight: '600' }}
+                    style={{ fontSize: '0.85rem', fontWeight: '600', width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}
                   >
-                    <option value="FINISHED_GOOD">🧱 Manufactured Block / Paver (Mould Ready Stock)</option>
-                    <option value="RAW_MATERIAL">🪨 Purchased &amp; Traded Material (Own Inventory: P-Sand, 40mm, etc.)</option>
-                    <option value="GENERAL">📦 General Service / Non-Stock Item</option>
+                    <option value="FINISHED_GOOD">🧱 Manufactured Block / Paver</option>
+                    <option value="RAW_MATERIAL">🪨 Purchased &amp; Traded Material</option>
+                    <option value="GENERAL">📦 General Service / Non-Stock</option>
                   </select>
                 </div>
 
-                <div>
+                <div style={{ minWidth: 0, width: '100%' }}>
                   {formData.item_type === 'FINISHED_GOOD' && (
-                    <div>
+                    <div style={{ minWidth: 0, width: '100%' }}>
                       <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '600', marginBottom: '4px' }}>
-                        Link to Production Mould (Deducts Ready Stock on Billing)
+                        Link to Production Mould (Ready Stock)
                       </label>
                       <select 
                         name="linked_mould_id" 
                         value={formData.linked_mould_id} 
                         onChange={handleInputChange}
                         className="input-field"
-                        style={{ fontSize: '0.85rem' }}
+                        style={{ fontSize: '0.85rem', width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}
                       >
-                        <option value="">-- Match by Exact Product Name --</option>
+                        <option value="">-- Match by Product Name --</option>
                         {moulds.map(m => (
                           <option key={m.id} value={m.id}>
-                            {m.block_name} (1 Punch = {m.blocks_per_punch} {m.unit || 'Blocks'})
+                            {m.block_name} ({m.blocks_per_punch}/{m.unit || 'Blocks'})
                           </option>
                         ))}
                       </select>
@@ -473,8 +473,8 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
                   )}
 
                   {formData.item_type === 'RAW_MATERIAL' && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                      <div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', minWidth: 0, width: '100%' }}>
+                      <div style={{ minWidth: 0, width: '100%' }}>
                         <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '600', marginBottom: '4px' }}>
                           Purchase &amp; Yard Inventory Link (1-to-1)
                         </label>
@@ -483,10 +483,10 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
                           value={formData.linked_raw_material_id} 
                           onChange={handleInputChange}
                           className="input-field"
-                          style={{ fontSize: '0.85rem', fontWeight: '600' }}
+                          style={{ fontSize: '0.85rem', fontWeight: '600', width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}
                         >
                           <option value="__CREATE_OWN__">
-                            ✨ Create Own Dedicated Inventory ({formData.product_name.trim() || 'This Product'})
+                            ✨ Create Own Inventory ({formData.product_name.trim() || 'This Product'})
                           </option>
                           {rawMaterials.map(r => {
                             const usedByOther = products.find(
@@ -495,8 +495,8 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
                             return (
                               <option key={r.id} value={r.id}>
                                 {usedByOther
-                                  ? `⚠️ ${r.material_name} (${r.unit}) — Already used by "${usedByOther.product_name}"`
-                                  : `✅ Link to Purchase Material: ${r.material_name} (${r.unit})`}
+                                  ? `⚠️ ${r.material_name} (${r.unit}) — Used by ${usedByOther.product_name}`
+                                  : `✅ ${r.material_name} (${r.unit})`}
                               </option>
                             );
                           })}
@@ -504,16 +504,16 @@ export default function ProductCatalog({ onNotify, onSave, isFirstRun }) {
                       </div>
 
                       {formData.linked_raw_material_id === '__CREATE_OWN__' && (
-                        <div>
+                        <div style={{ minWidth: 0, width: '100%' }}>
                           <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '600', marginBottom: '4px' }}>
-                            Inventory Unit (Used in Purchases &amp; Billing)
+                            Inventory Unit (Purchases &amp; Billing)
                           </label>
                           <select
                             name="material_unit"
                             value={formData.material_unit}
                             onChange={handleInputChange}
                             className="input-field"
-                            style={{ fontSize: '0.85rem' }}
+                            style={{ fontSize: '0.85rem', width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}
                           >
                             <option value="Ton">Ton (Metric Ton)</option>
                             <option value="Bags">Bags (50kg)</option>

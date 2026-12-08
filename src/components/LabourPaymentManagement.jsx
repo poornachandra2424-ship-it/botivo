@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { dbAdapter } from '../db/dbAdapter';
 import ExcelJS from 'exceljs';
 import { compareNewestFirst } from '../utils/sortUtils';
+import { computeCyclePunches, resolveCheckedConditionals } from '../utils/labourUtils';
 import { 
   Users, 
   UserPlus, 
@@ -163,6 +164,8 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
   const [workers, setWorkers] = useState([]);
   const [advances, setAdvances] = useState([]);
   const [settlements, setSettlements] = useState([]);
+  const [dailyProductions, setDailyProductions] = useState([]);
+  const [moulds, setMoulds] = useState([]);
   const [company, setCompany] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -173,9 +176,11 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
   const [periodEnd, setPeriodEnd] = useState('');
   const [paymentDate, setPaymentDate] = useState(getTodayString());
   const [daysWorked, setDaysWorked] = useState('6');
+  const [punchesWorked, setPunchesWorked] = useState('0');
   const [baseAmount, setBaseAmount] = useState('');
   const [otherBonus, setOtherBonus] = useState('');
   const [bonusNote, setBonusNote] = useState('');
+  const [selectedConditionals, setSelectedConditionals] = useState({});
   const [midCycleDeduction, setMidCycleDeduction] = useState('0');
   const [midCycleCashList, setMidCycleCashList] = useState([]);
   const [advanceRecovery, setAdvanceRecovery] = useState('0');
@@ -206,11 +211,13 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
     weekly_payout_day: 'Sunday',
     monthly_payout_date: 'End of Month',
     pay_type: 'fixed',
+    punch_mould_id: 'ALL',
     base_salary: '',
     phone: '',
     advance_balance: '0',
     notes: '',
-    status: 'active'
+    status: 'active',
+    conditional_payments: []
   });
 
   // Override clearance flag if owner wants to pay extra
@@ -239,12 +246,14 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
   const loadAllData = async () => {
     setLoading(true);
     try {
-      const [wrkData, advData, setData, compData, roleData] = await Promise.all([
+      const [wrkData, advData, setData, compData, roleData, prodData, mldData] = await Promise.all([
         dbAdapter.query('Workers', 'select'),
         dbAdapter.query('WorkerAdvances', 'select'),
         dbAdapter.query('LabourSettlements', 'select'),
         dbAdapter.query('CompanyMaster', 'select'),
-        dbAdapter.query('WorkerRoles', 'select')
+        dbAdapter.query('WorkerRoles', 'select'),
+        dbAdapter.query('DailyProduction', 'select'),
+        dbAdapter.query('ProductionMoulds', 'select')
       ]);
 
       const currentWorkers = wrkData || [];
@@ -256,6 +265,8 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
       setAdvances(currentAdvances);
       setSettlements(currentSettlements);
       setRoles(currentRoles);
+      setDailyProductions(prodData || []);
+      setMoulds(mldData || []);
 
       if (compData && compData.length > 0) {
         setCompany(compData[0]);
@@ -278,10 +289,12 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
     return checkWorkerClearance(selectedWorker, settlements);
   }, [selectedWorker, settlements]);
 
-  // When worker changes in settlement tab, automatically set dates & calculate mid-cycle cash
+  // When worker changes in settlement tab, automatically set dates, conditional checkboxes, & mid-cycle cash
   useEffect(() => {
     if (!selectedWorker) {
       setBaseAmount('');
+      setPunchesWorked('0');
+      setSelectedConditionals({});
       setMidCycleDeduction('0');
       setMidCycleCashList([]);
       setAdvanceRecovery('0');
@@ -291,19 +304,37 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
 
     const clearance = checkWorkerClearance(selectedWorker, settlements);
     const cycle = clearance.cycle;
+    const cycleStart = cycle?.start || periodStart;
+    const cycleEnd = cycle?.end || periodEnd;
     if (cycle) {
       setPeriodStart(cycle.start);
       setPeriodEnd(cycle.end);
     }
 
+    // Initialize conditional payment checkboxes for this worker (unchecked by default until ticked)
+    const initConds = {};
+    (selectedWorker.conditional_payments || []).forEach(c => {
+      initConds[c.id] = {
+        checked: false,
+        amount: c.amount !== undefined ? String(c.amount) : '0'
+      };
+    });
+    setSelectedConditionals(initConds);
+
     // If already cleared for this week / cycle, show ZERO payment due!
     if (clearance.isCleared && !isManualOverride) {
       setBaseAmount('0');
+      setPunchesWorked('0');
     } else {
       if (selectedWorker.pay_type === 'daily') {
         const days = parseFloat(daysWorked) || 6;
         const rate = parseFloat(selectedWorker.base_salary) || 0;
         setBaseAmount(String(days * rate));
+      } else if (selectedWorker.pay_type === 'per_punch') {
+        const punchStats = computeCyclePunches(dailyProductions, cycleStart, cycleEnd, selectedWorker.punch_mould_id || 'ALL');
+        const rate = parseFloat(selectedWorker.base_salary) || 0;
+        setPunchesWorked(String(punchStats.totalPunches));
+        setBaseAmount((punchStats.totalPunches * rate).toFixed(2));
       } else {
         setBaseAmount(String(selectedWorker.base_salary || '0'));
       }
@@ -323,6 +354,22 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
     setAdvanceRecovery('0');
   }, [selectedWorker, advances, settlements, isManualOverride]);
 
+  // Live punch summary when period dates change for a per_punch employee
+  const activeCyclePunchSummary = useMemo(() => {
+    if (!selectedWorker || selectedWorker.pay_type !== 'per_punch') {
+      return { totalPunches: 0, totalBlocks: 0, breakdown: [] };
+    }
+    return computeCyclePunches(dailyProductions, periodStart, periodEnd, selectedWorker.punch_mould_id || 'ALL');
+  }, [selectedWorker, dailyProductions, periodStart, periodEnd]);
+
+  useEffect(() => {
+    if (!selectedWorker || selectedWorker.pay_type !== 'per_punch') return;
+    if (activeWorkerClearance.isCleared && !isManualOverride) return;
+    const rate = parseFloat(selectedWorker.base_salary) || 0;
+    setPunchesWorked(String(activeCyclePunchSummary.totalPunches));
+    setBaseAmount((activeCyclePunchSummary.totalPunches * rate).toFixed(2));
+  }, [activeCyclePunchSummary, selectedWorker, activeWorkerClearance.isCleared, isManualOverride]);
+
   // Handle days worked change if daily wage
   const handleDaysWorkedChange = (newDays) => {
     setDaysWorked(newDays);
@@ -333,8 +380,23 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
     }
   };
 
+  // Handle punches worked change if per_punch wage
+  const handlePunchesWorkedChange = (newPunches) => {
+    setPunchesWorked(newPunches);
+    if (selectedWorker && selectedWorker.pay_type === 'per_punch') {
+      const pCount = parseFloat(newPunches) || 0;
+      const rate = parseFloat(selectedWorker.base_salary) || 0;
+      setBaseAmount((pCount * rate).toFixed(2));
+    }
+  };
+
+  // Conditional payments resolution (only active if worker has conditional items registered)
+  const { checkedItems: checkedConditionalItems, total: conditionalTotalCalc } = useMemo(() => {
+    return resolveCheckedConditionals(selectedWorker?.conditional_payments || [], selectedConditionals);
+  }, [selectedWorker, selectedConditionals]);
+
   // Calculations for settlement
-  const grossPayCalc = (parseFloat(baseAmount) || 0) + (parseFloat(otherBonus) || 0);
+  const grossPayCalc = (parseFloat(baseAmount) || 0) + conditionalTotalCalc + (parseFloat(otherBonus) || 0);
   const totalDeductionsCalc = (parseFloat(midCycleDeduction) || 0) + (parseFloat(advanceRecovery) || 0);
   const netPayableCalc = Math.max(0, grossPayCalc - totalDeductionsCalc);
 
@@ -349,8 +411,8 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
       return;
     }
 
-    if (!baseAmount || parseFloat(baseAmount) <= 0) {
-      onNotify?.("Please enter a valid base wage/salary amount", "warning");
+    if (grossPayCalc <= 0) {
+      onNotify?.("Total gross payable must be greater than ₹0", "warning");
       return;
     }
 
@@ -383,8 +445,12 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
         period_start: periodStart,
         period_end: periodEnd,
         payment_date: paymentDate,
-        days_worked: parseFloat(daysWorked) || 0,
+        days_worked: selectedWorker.pay_type === 'daily' ? (parseFloat(daysWorked) || 0) : 0,
+        punches_worked: selectedWorker.pay_type === 'per_punch' ? (parseFloat(punchesWorked) || 0) : 0,
+        punch_rate: selectedWorker.pay_type === 'per_punch' ? (parseFloat(selectedWorker.base_salary) || 0) : 0,
         base_amount: parseFloat(baseAmount) || 0,
+        conditional_additions: checkedConditionalItems,
+        conditional_total: conditionalTotalCalc,
         other_bonus: parseFloat(otherBonus) || 0,
         bonus_note: bonusNote || '',
         gross_amount: grossPayCalc,
@@ -432,6 +498,13 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
       setBonusNote('');
       setSettleNotes('');
       setAdvanceRecovery('0');
+      setSelectedConditionals(prev => {
+        const next = {};
+        Object.keys(prev || {}).forEach(k => {
+          next[k] = { ...prev[k], checked: false };
+        });
+        return next;
+      });
     } catch (err) {
       console.error("Error saving settlement:", err);
       onNotify?.("Failed to record settlement: " + err.message, "error");
@@ -544,11 +617,15 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
         weekly_payout_day: wrk.weekly_payout_day || 'Sunday',
         monthly_payout_date: wrk.monthly_payout_date || 'End of Month',
         pay_type: wrk.pay_type || 'fixed',
+        punch_mould_id: wrk.punch_mould_id || 'ALL',
         base_salary: wrk.base_salary ? String(wrk.base_salary) : '',
         phone: wrk.phone || '',
         advance_balance: wrk.advance_balance ? String(wrk.advance_balance) : '0',
         notes: wrk.notes || '',
-        status: wrk.status || 'active'
+        status: wrk.status || 'active',
+        conditional_payments: Array.isArray(wrk.conditional_payments)
+          ? wrk.conditional_payments.map(c => ({ id: c.id || `cond_${Date.now()}_${Math.random()}`, label: c.label || '', amount: String(c.amount ?? '') }))
+          : []
       });
     } else {
       setEditingWorkerId(null);
@@ -560,11 +637,13 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
         weekly_payout_day: 'Sunday',
         monthly_payout_date: 'End of Month',
         pay_type: 'fixed',
+        punch_mould_id: 'ALL',
         base_salary: '',
         phone: '',
         advance_balance: '0',
         notes: '',
-        status: 'active'
+        status: 'active',
+        conditional_payments: []
       });
     }
     setShowInlineNewRole(false);
@@ -587,6 +666,13 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
 
     const baseSal = parseFloat(workerForm.base_salary) || 0;
     const advBal = parseFloat(workerForm.advance_balance) || 0;
+    const cleanedConditionals = (workerForm.conditional_payments || [])
+      .filter(c => c.label && c.label.trim())
+      .map(c => ({
+        id: c.id || (dbAdapter.generateId ? dbAdapter.generateId() : `cond_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+        label: c.label.trim(),
+        amount: parseFloat(c.amount) || 0
+      }));
 
     try {
       // Auto-save new role to WorkerRoles if not present
@@ -611,11 +697,13 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
           weekly_payout_day: workerForm.weekly_payout_day || 'Sunday',
           monthly_payout_date: workerForm.monthly_payout_date || 'End of Month',
           pay_type: workerForm.pay_type,
+          punch_mould_id: workerForm.pay_type === 'per_punch' ? (workerForm.punch_mould_id || 'ALL') : 'ALL',
           base_salary: baseSal,
           phone: workerForm.phone.trim(),
           advance_balance: advBal,
           notes: workerForm.notes.trim(),
-          status: workerForm.status
+          status: workerForm.status,
+          conditional_payments: cleanedConditionals
         };
         await dbAdapter.query('Workers', 'update', updated);
         onNotify?.(`Worker ${updated.name} updated successfully`, "success");
@@ -628,11 +716,13 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
           weekly_payout_day: workerForm.weekly_payout_day || 'Sunday',
           monthly_payout_date: workerForm.monthly_payout_date || 'End of Month',
           pay_type: workerForm.pay_type,
+          punch_mould_id: workerForm.pay_type === 'per_punch' ? (workerForm.punch_mould_id || 'ALL') : 'ALL',
           base_salary: baseSal,
           phone: workerForm.phone.trim(),
           advance_balance: advBal,
           notes: workerForm.notes.trim(),
           status: workerForm.status,
+          conditional_payments: cleanedConditionals,
           created_at: new Date().toISOString()
         };
         await dbAdapter.query('Workers', 'insert', newWorker);
@@ -1288,7 +1378,14 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                   <div>
                     <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'block' }}>Agreed Standard Wage</span>
                     <span style={{ fontWeight: '700', color: 'var(--text-primary)' }}>
-                      ₹{selectedWorker.base_salary} {selectedWorker.pay_type === 'daily' ? '/ day' : selectedWorker.pay_frequency === 'weekly' ? '/ week' : '/ month'}
+                      ₹{selectedWorker.base_salary}{' '}
+                      {selectedWorker.pay_type === 'daily'
+                        ? '/ day'
+                        : selectedWorker.pay_type === 'per_punch'
+                          ? '/ punch'
+                          : selectedWorker.pay_frequency === 'weekly'
+                            ? '/ week'
+                            : '/ month'}
                     </span>
                   </div>
                   {selectedWorker.phone && (
@@ -1434,14 +1531,15 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
           ) : (
             /* Main Settlement Form */
             <form onSubmit={handleSaveSettlement}>
-              <div className="form-grid-2col" style={{ alignItems: 'start', gap: '20px' }}>
+              <div className="labour-split-grid">
                 
                 {/* LEFT COLUMN: PERIOD & EARNINGS */}
                 <div style={{ 
                   background: 'var(--bg-secondary)', 
                   padding: '16px', 
                   borderRadius: '12px', 
-                  border: '1px solid var(--border-color)' 
+                  border: '1px solid var(--border-color)',
+                  minWidth: 0
                 }}>
                   <h3 style={{ margin: '0 0 16px 0', fontSize: '1.05rem', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <Calendar size={18} color="var(--accent)" />
@@ -1492,6 +1590,23 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                         />
                       </div>
                     )}
+                    {selectedWorker.pay_type === 'per_punch' && (
+                      <div>
+                        <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px' }}>
+                          Punches in Cycle (Rate: ₹{selectedWorker.base_salary || 0}/punch)
+                        </label>
+                        <input 
+                          type="number" 
+                          step="1"
+                          min="0"
+                          className="input-field" 
+                          value={punchesWorked} 
+                          onChange={(e) => handlePunchesWorkedChange(e.target.value)} 
+                          placeholder="Auto-summed from Daily Production"
+                          style={{ fontWeight: '700', color: '#0284c7' }}
+                        />
+                      </div>
+                    )}
                     <div>
                       <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px' }}>
                         Base Salary / Gross Wage for Period (₹) *
@@ -1508,6 +1623,99 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                       />
                     </div>
                   </div>
+
+                  {selectedWorker.pay_type === 'per_punch' && (
+                    <div style={{
+                      marginBottom: '14px',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      background: 'rgba(2, 132, 199, 0.08)',
+                      border: '1px solid rgba(2, 132, 199, 0.25)',
+                      fontSize: '0.76rem',
+                      color: 'var(--text-primary)'
+                    }}>
+                      <div style={{ fontWeight: '700', color: '#0369a1', marginBottom: '4px' }}>
+                        🔨 Auto-Pulled Daily Production Punches ({formatDisplayDate(periodStart)} to {formatDisplayDate(periodEnd)}): {activeCyclePunchSummary.totalPunches.toLocaleString('en-IN')} punches
+                      </div>
+                      {activeCyclePunchSummary.breakdown.length > 0 ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', color: 'var(--text-secondary)' }}>
+                          {activeCyclePunchSummary.breakdown.map(b => (
+                            <span key={b.block_name}>
+                              • {b.block_name}: <strong>{b.punches.toLocaleString('en-IN')}p</strong>
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <div style={{ color: 'var(--text-muted)' }}>
+                          No daily punching logs found in this date range — you can enter punches manually above.
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Flexible Employee-Specific Conditional Payments (rendered ONLY if configured for this worker) */}
+                  {Array.isArray(selectedWorker.conditional_payments) && selectedWorker.conditional_payments.length > 0 && (
+                    <div style={{
+                      borderTop: '1px dashed var(--border-color)',
+                      paddingTop: '14px',
+                      marginTop: '14px'
+                    }}>
+                      <div style={{ fontSize: '0.82rem', fontWeight: '800', color: '#7c3aed', marginBottom: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                        <span>✅ Conditional Payments (Tick when applicable this payout)</span>
+                        {conditionalTotalCalc > 0 && (
+                          <span style={{ color: '#15803d' }}>+ ₹{conditionalTotalCalc.toLocaleString('en-IN')}</span>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        {selectedWorker.conditional_payments.map(cond => {
+                          const sel = selectedConditionals[cond.id] || { checked: false, amount: String(cond.amount ?? 0) };
+                          return (
+                            <div
+                              key={cond.id}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '10px',
+                                flexWrap: 'wrap',
+                                padding: '8px 12px',
+                                borderRadius: '8px',
+                                background: sel.checked ? 'rgba(124, 58, 237, 0.08)' : 'var(--bg-primary)',
+                                border: `1px solid ${sel.checked ? '#8b5cf6' : 'var(--border-color)'}`
+                              }}
+                            >
+                              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: '700', fontSize: '0.84rem', margin: 0, flex: '1 1 160px' }}>
+                                <input
+                                  type="checkbox"
+                                  checked={!!sel.checked}
+                                  onChange={(e) => setSelectedConditionals(prev => ({
+                                    ...prev,
+                                    [cond.id]: { ...sel, checked: e.target.checked }
+                                  }))}
+                                />
+                                <span>{cond.label}</span>
+                              </label>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>₹</span>
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  className="input-field"
+                                  value={sel.amount}
+                                  onChange={(e) => setSelectedConditionals(prev => ({
+                                    ...prev,
+                                    [cond.id]: { ...sel, amount: e.target.value }
+                                  }))}
+                                  style={{ width: '100px', padding: '4px 8px', fontSize: '0.85rem', fontWeight: '700', textAlign: 'right' }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Overtime / Bonus / Extra Allowance */}
                   <div style={{ 
@@ -1615,7 +1823,8 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                   background: 'var(--bg-secondary)', 
                   padding: '20px', 
                   borderRadius: '12px', 
-                  border: '1px solid var(--border-color)' 
+                  border: '1px solid var(--border-color)',
+                  minWidth: 0
                 }}>
                   <h3 style={{ margin: '0 0 16px 0', fontSize: '1.05rem', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <TrendingDown size={18} color="#dc2626" />
@@ -1671,14 +1880,14 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                       </div>
                     )}
 
-                    <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Edit Kharcha deduction if needed: ₹</span>
                       <input 
                         type="number"
                         min="0"
                         step="0.01"
                         className="input-field"
-                        style={{ width: '120px', padding: '4px 8px', fontSize: '0.85rem' }}
+                        style={{ width: '120px', maxWidth: '100%', padding: '4px 8px', fontSize: '0.85rem' }}
                         value={midCycleDeduction}
                         onChange={(e) => setMidCycleDeduction(e.target.value)}
                       />
@@ -1807,17 +2016,17 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                     boxShadow: '0 8px 24px rgba(49, 46, 129, 0.25)',
                     marginBottom: '20px'
                   }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                       <div>
                         <div style={{ fontSize: '0.8rem', color: '#c7d2fe', textTransform: 'uppercase', fontWeight: '700', letterSpacing: '0.5px' }}>
                           NET CASH PAYABLE TO HAND
                         </div>
                         <div style={{ fontSize: '0.75rem', color: '#a5b4fc', marginTop: '2px' }}>
-                          Gross (₹{grossPayCalc}) - Kharcha (₹{midCycleDeduction}) - Advance (₹{advanceRecovery})
+                          Gross (₹{grossPayCalc.toLocaleString('en-IN')}) - Kharcha (₹{midCycleDeduction || 0}) - Advance (₹{advanceRecovery || 0})
                         </div>
                       </div>
                       <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontSize: '2.1rem', fontWeight: '900', color: '#38bdf8' }}>
+                        <div style={{ fontSize: '1.9rem', fontWeight: '900', color: '#38bdf8' }}>
                           ₹{netPayableCalc.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                         </div>
                       </div>
@@ -1860,11 +2069,12 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
       {activeSubTab === 'advance' && (
         <div style={{ animation: 'fadeIn 0.2s ease-in-out' }}>
           
-          <div className="form-grid-2col" style={{ alignItems: 'start', gap: '20px' }}>
+          <div className="labour-split-grid">
             
             {/* Quick Cash Disbursal Form */}
             <div className="form-section" style={{ 
-              borderRadius: '12px'
+              borderRadius: '12px',
+              minWidth: 0
             }}>
               <h3 style={{ margin: '0 0 16px 0', fontSize: '1.1rem', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Wallet size={20} color="var(--accent)" />
@@ -2012,7 +2222,9 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
 
             {/* Cash Given History Table */}
             <div className="form-section table-wrapper" style={{ 
-              borderRadius: '12px'
+              borderRadius: '12px',
+              minWidth: 0,
+              maxWidth: '100%'
             }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '10px' }}>
                 <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -2021,7 +2233,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                 </h3>
 
                 {/* Filter */}
-                <div style={{ display: 'flex', gap: '8px' }}>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', maxWidth: '100%' }}>
                   <select
                     className="input-field"
                     value={advanceTypeFilter}
@@ -2038,7 +2250,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                     placeholder="Search worker..."
                     value={advanceSearch}
                     onChange={(e) => setAdvanceSearch(e.target.value)}
-                    style={{ width: '140px', padding: '4px 8px', fontSize: '0.8rem' }}
+                    style={{ width: '140px', maxWidth: '100%', padding: '4px 8px', fontSize: '0.8rem' }}
                   />
                 </div>
               </div>
@@ -2265,9 +2477,23 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                           </div>
                         </td>
                         <td>
-                          <span style={{ fontWeight: '600' }}>
-                            ₹{w.base_salary} {w.pay_type === 'daily' ? '/ day' : w.pay_frequency === 'weekly' ? '/ week' : '/ month'}
-                          </span>
+                          <div>
+                            <span style={{ fontWeight: '600' }}>
+                              ₹{w.base_salary}{' '}
+                              {w.pay_type === 'daily'
+                                ? '/ day'
+                                : w.pay_type === 'per_punch'
+                                  ? '/ punch'
+                                  : w.pay_frequency === 'weekly'
+                                    ? '/ week'
+                                    : '/ month'}
+                            </span>
+                            {Array.isArray(w.conditional_payments) && w.conditional_payments.length > 0 && (
+                              <div style={{ fontSize: '0.7rem', color: '#7c3aed', fontWeight: '700', marginTop: '2px' }}>
+                                +{w.conditional_payments.length} conditional item{w.conditional_payments.length > 1 ? 's' : ''}
+                              </div>
+                            )}
+                          </div>
                         </td>
                         <td>{w.phone || '-'}</td>
                         <td style={{ textAlign: 'right' }}>
@@ -2777,13 +3003,36 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                 >
                   <option value="fixed">Fixed Period Amount</option>
                   <option value="daily">Daily Wage (Days × Rate)</option>
+                  <option value="per_punch">Per-Punch Production Rate (Punches × Rate)</option>
                 </select>
               </div>
+
+              {workerForm.pay_type === 'per_punch' && (
+                <div style={{ marginBottom: '16px' }}>
+                  <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px' }}>
+                    Punch Count Source (Block Mould)
+                  </label>
+                  <select
+                    className="input-field"
+                    value={workerForm.punch_mould_id || 'ALL'}
+                    onChange={(e) => setWorkerForm({ ...workerForm, punch_mould_id: e.target.value })}
+                  >
+                    <option value="ALL">All Block Moulds Combined (Recommended for Punching Team)</option>
+                    {moulds.map(m => (
+                      <option key={m.id} value={m.id}>{m.block_name} Only</option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {/* Standard Base Rate */}
               <div style={{ marginBottom: '16px' }}>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px' }}>
-                  Agreed Base Wage / Rate (₹) *
+                  {workerForm.pay_type === 'per_punch'
+                    ? 'Rate per Punch (₹ / Punch) *'
+                    : workerForm.pay_type === 'daily'
+                      ? 'Agreed Daily Wage (₹ / Day) *'
+                      : 'Agreed Base Salary (₹ / Period) *'}
                 </label>
                 <input 
                   type="number" 
@@ -2792,9 +3041,102 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                   className="input-field" 
                   value={workerForm.base_salary} 
                   onChange={(e) => setWorkerForm({ ...workerForm, base_salary: e.target.value })} 
-                  placeholder={workerForm.pay_type === 'daily' ? 'e.g. 650 per day' : workerForm.pay_frequency === 'weekly' ? 'e.g. 4500 per week' : 'e.g. 18000 per month'}
+                  placeholder={
+                    workerForm.pay_type === 'per_punch'
+                      ? 'e.g. 12.00 per punch'
+                      : workerForm.pay_type === 'daily'
+                        ? 'e.g. 650 per day'
+                        : workerForm.pay_frequency === 'weekly'
+                          ? 'e.g. 4500 per week'
+                          : 'e.g. 18000 per month'
+                  }
                   required 
                 />
+              </div>
+
+              {/* Flexible Conditional Payments Section (optional per-employee checkboxes at settlement) */}
+              <div style={{
+                marginBottom: '16px',
+                padding: '12px',
+                borderRadius: '10px',
+                background: 'var(--bg-secondary)',
+                border: '1px solid var(--border-color)'
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                  <div>
+                    <div style={{ fontSize: '0.82rem', fontWeight: '800', color: 'var(--text-primary)' }}>
+                      Conditional Payments (Optional Add-Ons)
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+                      Add items like Weekly Maintenance or Die Change. Shown as selectable checkboxes only when paying this employee.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ padding: '4px 10px', fontSize: '0.75rem', fontWeight: '700', whiteSpace: 'nowrap' }}
+                    onClick={() => setWorkerForm(prev => ({
+                      ...prev,
+                      conditional_payments: [
+                        ...(prev.conditional_payments || []),
+                        { id: `cond_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, label: '', amount: '' }
+                      ]
+                    }))}
+                  >
+                    + Add Condition
+                  </button>
+                </div>
+
+                {(workerForm.conditional_payments || []).length === 0 ? (
+                  <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                    None configured — standard salary settlement screen will be used.
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {(workerForm.conditional_payments || []).map((cond, idx) => (
+                      <div key={cond.id || idx} style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <input
+                          type="text"
+                          className="input-field"
+                          placeholder="e.g. Weekly Maintenance / Die Change"
+                          value={cond.label}
+                          onChange={(e) => {
+                            const next = [...(workerForm.conditional_payments || [])];
+                            next[idx] = { ...next[idx], label: e.target.value };
+                            setWorkerForm(prev => ({ ...prev, conditional_payments: next }));
+                          }}
+                          style={{ flex: '2 1 160px', padding: '6px 10px', fontSize: '0.82rem' }}
+                        />
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          className="input-field"
+                          placeholder="₹ Amount"
+                          value={cond.amount}
+                          onChange={(e) => {
+                            const next = [...(workerForm.conditional_payments || [])];
+                            next[idx] = { ...next[idx], amount: e.target.value };
+                            setWorkerForm(prev => ({ ...prev, conditional_payments: next }));
+                          }}
+                          style={{ flex: '1 1 90px', padding: '6px 10px', fontSize: '0.82rem', fontWeight: '700' }}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: '6px 8px', color: '#dc2626' }}
+                          title="Remove conditional payment"
+                          onClick={() => {
+                            const next = (workerForm.conditional_payments || []).filter((_, i) => i !== idx);
+                            setWorkerForm(prev => ({ ...prev, conditional_payments: next }));
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Phone & Current Advance Balance */}
@@ -3083,12 +3425,28 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
               <tbody>
                 <tr style={{ borderBottom: '1px solid #e5e7eb' }}>
                   <td style={{ padding: '8px' }}>
-                    Base Gross Wage / Salary {previewSlip.days_worked > 0 ? `(${previewSlip.days_worked} days)` : ''}
+                    Base Gross Wage / Salary{' '}
+                    {previewSlip.pay_type === 'per_punch' && previewSlip.punches_worked > 0
+                      ? `(${Number(previewSlip.punches_worked).toLocaleString('en-IN')} punches × ₹${previewSlip.punch_rate || 0})`
+                      : previewSlip.days_worked > 0
+                        ? `(${previewSlip.days_worked} days)`
+                        : ''}
                   </td>
                   <td style={{ textAlign: 'right', padding: '8px', fontWeight: '700' }}>
                     ₹{(previewSlip.base_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
                   </td>
                 </tr>
+
+                {Array.isArray(previewSlip.conditional_additions) && previewSlip.conditional_additions.map((cond, idx) => (
+                  <tr key={cond.id || idx} style={{ borderBottom: '1px solid #e5e7eb' }}>
+                    <td style={{ padding: '8px', color: '#4338ca' }}>
+                      + {cond.label}
+                    </td>
+                    <td style={{ textAlign: 'right', padding: '8px', fontWeight: '700', color: '#16a34a' }}>
+                      + ₹{(parseFloat(cond.amount) || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                    </td>
+                  </tr>
+                ))}
 
                 {previewSlip.other_bonus > 0 && (
                   <tr style={{ borderBottom: '1px solid #e5e7eb' }}>
