@@ -131,7 +131,7 @@ export default function StatementOfInvoices({ onNotify, onEditInvoice }) {
       const ws = workbook.addWorksheet('Sales Statement');
 
       ws.mergeCells('A1:H1');
-      ws.getCell('A1').value = `${company?.company_name || 'Botivo'} - Sales Statement (${start} to ${end})`;
+      ws.getCell('A1').value = `${company?.company_name || 'SLV BUILD TECH'} - Sales Statement (${start} to ${end})`;
       ws.getCell('A1').font = { size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
       ws.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2563EB' } };
       ws.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };

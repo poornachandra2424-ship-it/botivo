@@ -43,8 +43,8 @@ import {
   Cloud
 } from 'lucide-react';
 
-const APP_VERSION = 'v2.0';
-const APP_BUILD = '2026-12-08-1320';
+const APP_VERSION = 'v2.1';
+const APP_BUILD = '2026-12-18-1420';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -412,7 +412,7 @@ export default function App() {
           if (cloudAuth?.wrongPassword) {
             setAuthError(`Incorrect password for operator "${u}".`);
           } else if (cloudAuth?.networkError) {
-            setAuthError("Unable to reach Botivo Cloud. Check internet connection and retry.");
+            setAuthError("Unable to reach SLV BUILD TECH Cloud. Check internet connection and retry.");
           } else {
             setAuthError(`No operator account found for "${authForm.username.trim()}".`);
           }
@@ -457,7 +457,7 @@ export default function App() {
         }
         if (res.success) {
           if (res.pulled === 0 && res.pushed === 0) {
-            notify("All records are already up to date with Botivo Cloud!", "success");
+            notify("All records are already up to date with SLV BUILD TECH Cloud!", "success");
           } else {
             notify(`Cloud synced! Pulled ${res.pulled}, pushed ${res.pushed} record(s).`, "success");
           }
@@ -506,7 +506,7 @@ export default function App() {
           justifyContent: 'center',
           animation: 'pulseLogo 2.5s infinite ease-in-out'
         }}>
-          <img src={logoImg} alt="Botivo Logo" style={{ 
+          <img src={logoImg} alt="SLV BUILD TECH Logo" style={{ 
             width: '140px', 
             height: '140px', 
             borderRadius: '28px',
@@ -517,7 +517,7 @@ export default function App() {
         </div>
         <div style={{ textAlign: 'center' }}>
           <h1 style={{
-            fontSize: '3rem', 
+            fontSize: '2.2rem', 
             fontWeight: '900', 
             letterSpacing: '1px',
             background: 'linear-gradient(135deg, #a5b4fc, #6366f1)',
@@ -525,7 +525,7 @@ export default function App() {
             WebkitTextFillColor: 'transparent',
             marginBottom: '8px'
           }}>
-            Botivo
+            SLV BUILD TECH
           </h1>
           <span style={{ 
             fontSize: '1rem', 
@@ -580,7 +580,7 @@ export default function App() {
       }}>
         <div className="terms-card">
           <div style={{textAlign: 'center', marginBottom: '24px'}}>
-            <img src={logoImg} alt="Botivo Logo" style={{ 
+            <img src={logoImg} alt="SLV BUILD TECH Logo" style={{ 
               width: '64px', 
               height: '64px', 
               borderRadius: '14px', 
@@ -602,10 +602,10 @@ export default function App() {
 
           <div className="terms-scroll">
             <h3>1. Local Data Storage & Privacy</h3>
-            <p>All business profiles, product catalogs, customer records, and tax invoices are stored locally on your device. Botivo does not collect, transmit, or back up your business data to external servers. You are solely responsible for managing and backing up your local terminal database.</p>
+            <p>All business profiles, product catalogs, customer records, and tax invoices are stored locally on your device. SLV BUILD TECH does not collect, transmit, or back up your business data to external servers. You are solely responsible for managing and backing up your local terminal database.</p>
             
             <h3>2. Tax Calculations & Compliance</h3>
-            <p>Botivo is an automated utility built to simplify GST-compliant billing. While the terminal runs accurate calculations for CGST, SGST, IGST, and HSN-based tax breakdown rules, you must review and verify the calculations before final invoice issuance or filing tax documents.</p>
+            <p>SLV BUILD TECH is an automated utility built to simplify GST-compliant billing. While the terminal runs accurate calculations for CGST, SGST, IGST, and HSN-based tax breakdown rules, you must review and verify the calculations before final invoice issuance or filing tax documents.</p>
             
             <h3>3. Limitation of Liability</h3>
             <p>This software is provided "as is" without warranty of any kind, express or implied. In no event shall the authors or copyright holders be liable for any claims, damages, or other liabilities arising from the use of or transactions made through this application.</p>
@@ -735,7 +735,7 @@ export default function App() {
         )}
         <div className="form-section" style={{width: '100%', maxWidth: '420px', padding: '36px', boxShadow: '0 10px 30px rgba(0,0,0,0.5)'}}>
           <div style={{textAlign: 'center', marginBottom: '28px'}}>
-            <img src={logoImg} alt="Botivo Logo" style={{ 
+            <img src={logoImg} alt="SLV BUILD TECH Logo" style={{ 
               width: '80px', 
               height: '80px', 
               borderRadius: '16px', 
@@ -745,14 +745,14 @@ export default function App() {
               border: '1px solid var(--border-color)'
             }} />
             <h1 style={{
-              fontSize: '1.85rem', 
+              fontSize: '1.5rem', 
               fontWeight: '800', 
               background: 'linear-gradient(135deg, #a5b4fc, #6366f1)',
               WebkitBackgroundClip: 'text',
               WebkitTextFillColor: 'transparent',
               marginBottom: '6px'
             }}>
-              Botivo
+              SLV BUILD TECH
             </h1>
             <span style={{fontSize: '0.8rem', color: 'var(--text-secondary)'}}>Cross-Platform Native Terminal • {APP_VERSION}</span>
           </div>
@@ -860,16 +860,16 @@ export default function App() {
         <aside className="mobile-drawer" onClick={(e) => e.stopPropagation()}>
           <div className="mobile-drawer-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <img src={logoImg} alt="Botivo Logo" style={{ width: '30px', height: '30px', borderRadius: '6px', objectFit: 'contain' }} />
+              <img src={logoImg} alt="SLV BUILD TECH Logo" style={{ width: '30px', height: '30px', borderRadius: '6px', objectFit: 'contain' }} />
               <h1 style={{ 
-                fontSize: '1.2rem', 
+                fontSize: '1.05rem', 
                 fontWeight: '800', 
                 letterSpacing: '0.5px', 
                 margin: 0,
                 background: 'linear-gradient(135deg, #a5b4fc, #6366f1)',
                 WebkitBackgroundClip: 'text',
                 WebkitTextFillColor: 'transparent'
-              }}>BOTIVO</h1>
+              }}>SLV BUILD TECH</h1>
             </div>
             <button 
               type="button"
@@ -989,16 +989,16 @@ export default function App() {
       {/* Navigation Sidebar (Desktop) */}
       <aside className="sidebar desktop-sidebar">
         <div className="sidebar-logo" style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '20px 16px', borderBottom: '1px solid var(--border-color)' }}>
-          <img src={logoImg} alt="Botivo Logo" style={{ width: '32px', height: '32px', borderRadius: '6px', objectFit: 'contain' }} />
+          <img src={logoImg} alt="SLV BUILD TECH Logo" style={{ width: '32px', height: '32px', borderRadius: '6px', objectFit: 'contain' }} />
           <h1 style={{ 
-            fontSize: '1.25rem', 
+            fontSize: '1.05rem', 
             fontWeight: '800', 
             letterSpacing: '0.5px', 
             margin: 0,
             background: 'linear-gradient(135deg, #a5b4fc, #6366f1)',
             WebkitBackgroundClip: 'text',
             WebkitTextFillColor: 'transparent'
-          }}>BOTIVO</h1>
+          }}>SLV BUILD TECH</h1>
         </div>
 
         <nav className="sidebar-menu">
@@ -1208,7 +1208,7 @@ export default function App() {
                       setIsFirstRun(false);
                       setIsLoggedIn(true);
                       setActiveTab('dashboard');
-                      notify("Onboarding setup complete! Welcome to Botivo.", "success");
+                      notify("Onboarding setup complete! Welcome to SLV BUILD TECH.", "success");
                     }}
                     style={{
                       padding: '6px 14px', 
@@ -1240,8 +1240,8 @@ export default function App() {
               <Menu size={22} />
             </button>
             <div className="mobile-header-brand">
-              <img src={logoImg} alt="Botivo" style={{ width: '26px', height: '26px', borderRadius: '5px', objectFit: 'contain' }} />
-              <span style={{ fontWeight: '800', fontSize: '1.05rem', letterSpacing: '0.5px' }}>BOTIVO</span>
+              <img src={logoImg} alt="SLV BUILD TECH" style={{ width: '26px', height: '26px', borderRadius: '5px', objectFit: 'contain' }} />
+              <span style={{ fontWeight: '800', fontSize: '0.92rem', letterSpacing: '0.4px' }}>SLV BUILD TECH</span>
             </div>
             <h2 className="header-title">
               {activeTab === 'dashboard' && 'Dashboard'}

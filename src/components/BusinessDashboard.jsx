@@ -805,13 +805,13 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
   const handleExportMonthEndExcel = async () => {
     try {
       const workbook = new ExcelJS.Workbook();
-      workbook.creator = 'Botivo Business Engine';
+      workbook.creator = 'SLV BUILD TECH Business Engine';
       workbook.created = new Date();
 
       // SHEET 1: Sales & Collections Aging Statement
       const wsSales = workbook.addWorksheet('Sales & Collections');
       wsSales.mergeCells('A1:G1');
-      wsSales.getCell('A1').value = `${company?.company_name || 'Botivo Concrete Products'} - Sales & Payment Collections Statement`;
+      wsSales.getCell('A1').value = `${company?.company_name || 'SLV BUILD TECH'} - Sales & Payment Collections Statement`;
       wsSales.getCell('A1').font = { size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
       wsSales.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0284C7' } };
       wsSales.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
@@ -853,7 +853,7 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
       // SHEET 2: Weekly Production & Consumption Statement
       const wsProd = workbook.addWorksheet('Weekly Production');
       wsProd.mergeCells('A1:I1');
-      wsProd.getCell('A1').value = `${company?.company_name || 'Botivo Factory'} - Weekly Production & Material Consumption`;
+      wsProd.getCell('A1').value = `${company?.company_name || 'SLV BUILD TECH'} - Weekly Production & Material Consumption`;
       wsProd.getCell('A1').font = { size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
       wsProd.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD97706' } };
       wsProd.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
@@ -890,7 +890,7 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
       // SHEET 3: Raw Material Inward Purchases
       const wsPur = workbook.addWorksheet('Purchases & Inward');
       wsPur.mergeCells('A1:H1');
-      wsPur.getCell('A1').value = `${company?.company_name || 'Botivo Factory'} - Raw Material Inward Purchases`;
+      wsPur.getCell('A1').value = `${company?.company_name || 'SLV BUILD TECH'} - Raw Material Inward Purchases`;
       wsPur.getCell('A1').font = { size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
       wsPur.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF059669' } };
       wsPur.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
@@ -926,7 +926,7 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
       // SHEET 4: Expenditures & Payroll
       const wsExp = workbook.addWorksheet('Expenditures & Wages');
       wsExp.mergeCells('A1:G1');
-      wsExp.getCell('A1').value = `${company?.company_name || 'Botivo Factory'} - Operational Expenditures & Labour Settlements`;
+      wsExp.getCell('A1').value = `${company?.company_name || 'SLV BUILD TECH'} - Operational Expenditures & Labour Settlements`;
       wsExp.getCell('A1').font = { size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
       wsExp.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF7C3AED' } };
       wsExp.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
@@ -977,7 +977,7 @@ export default function BusinessDashboard({ onNotify, onNavigate, onEditInvoice 
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Botivo_Monthly_Business_Report_${periodFilter.replace(':', '_')}_${getTodayString()}.xlsx`;
+      a.download = `SLV_BUILD_TECH_Monthly_Business_Report_${periodFilter.replace(':', '_')}_${getTodayString()}.xlsx`;
       a.click();
       window.URL.revokeObjectURL(url);
 

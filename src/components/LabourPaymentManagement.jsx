@@ -861,7 +861,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
 
       // Title & Company
       worksheet.mergeCells('A1:J1');
-      worksheet.getCell('A1').value = `${company?.company_name || 'Botivo Factory'} - Labour & Staff Payroll Statement`;
+      worksheet.getCell('A1').value = `${company?.company_name || 'SLV BUILD TECH'} - Labour & Staff Payroll Statement`;
       worksheet.getCell('A1').font = { size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
       worksheet.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF4338CA' } };
       worksheet.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
@@ -3366,7 +3366,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
             {/* Header */}
             <div style={{ textAlign: 'center', borderBottom: '2px solid #e5e7eb', paddingBottom: '14px', marginBottom: '16px' }}>
               <h2 style={{ margin: 0, fontSize: '1.35rem', fontWeight: '900', color: '#1e1b4b', textTransform: 'uppercase' }}>
-                {company?.company_name || 'BOTIVO FACTORY'}
+                {company?.company_name || 'SLV BUILD TECH'}
               </h2>
               <div style={{ fontSize: '0.8rem', color: '#4b5563', marginTop: '2px' }}>
                 {company?.address || 'Factory Operational Site'} {company?.phone ? `| Contact: ${company.phone}` : ''}

@@ -473,7 +473,7 @@ export default function ProductionManagement({ onNotify, onSave }) {
       // SHEET 1: Finished Goods Stock
       const wsFinished = workbook.addWorksheet('Finished Goods Stock');
       wsFinished.mergeCells('A1:G1');
-      wsFinished.getCell('A1').value = `${company?.company_name || 'Botivo Factory'} - Finished Goods Stock Statement`;
+      wsFinished.getCell('A1').value = `${company?.company_name || 'SLV BUILD TECH'} - Finished Goods Stock Statement`;
       wsFinished.getCell('A1').font = { size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
       wsFinished.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0284C7' } };
       wsFinished.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };
@@ -522,7 +522,7 @@ export default function ProductionManagement({ onNotify, onSave }) {
       // SHEET 2: Raw Materials Yard Stock
       const wsRaw = workbook.addWorksheet('Raw Materials Stock');
       wsRaw.mergeCells('A1:F1');
-      wsRaw.getCell('A1').value = `${company?.company_name || 'Botivo Factory'} - Raw Materials Stock Statement`;
+      wsRaw.getCell('A1').value = `${company?.company_name || 'SLV BUILD TECH'} - Raw Materials Stock Statement`;
       wsRaw.getCell('A1').font = { size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
       wsRaw.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD97706' } };
       wsRaw.getCell('A1').alignment = { horizontal: 'center', vertical: 'middle' };

@@ -17,7 +17,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false
     },
-    title: "Botivo",
+    title: "SLV BUILD TECH",
     icon: path.join(__dirname, 'icon.ico'),
     backgroundColor: '#0f172a',
     show: false

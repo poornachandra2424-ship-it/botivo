@@ -957,7 +957,7 @@ export default function PurchaseManagement({ onNotify, onSave }) {
 
       // Title header
       worksheet.mergeCells('A1', 'K1');
-      worksheet.getCell('A1').value = `${company?.company_name || 'Botivo'} - Inward Purchase Statement (${periodLabel})`;
+      worksheet.getCell('A1').value = `${company?.company_name || 'SLV BUILD TECH'} - Inward Purchase Statement (${periodLabel})`;
       worksheet.getCell('A1').font = { name: 'Arial', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
       worksheet.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF4F46E5' } };
       worksheet.getCell('A1').alignment = { vertical: 'middle', horizontal: 'center' };
