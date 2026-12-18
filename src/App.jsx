@@ -43,8 +43,8 @@ import {
   Cloud
 } from 'lucide-react';
 
-const APP_VERSION = 'v2.1';
-const APP_BUILD = '2026-12-18-1420';
+const APP_VERSION = 'v2.2';
+const APP_BUILD = '2026-12-18-1430';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
@@ -52,6 +52,7 @@ export default function App() {
   const [isOnline, setIsOnline] = useState(true);
   const [syncLogs, setSyncLogs] = useState([]);
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [latestRemoteVersion, setLatestRemoteVersion] = useState('');
   const [cloudRevision, setCloudRevision] = useState(0);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   
@@ -128,20 +129,27 @@ export default function App() {
 
   // Auto-detect newly deployed web versions & pull remote cloud updates when refocusing the app
   useEffect(() => {
-    if (window.electron && window.electron.isElectron) return;
+    const isDesktop = !!(window.electron && window.electron.isElectron);
+    const isNativeMobile = !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform());
+    if (isDesktop) return;
     let lastAutoPull = 0;
 
     const checkVersionAndPull = async () => {
-      try {
-        const res = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
-        if (res.ok) {
-          const info = await res.json();
-          if (info && info.build && info.build !== APP_BUILD) {
-            setUpdateAvailable(true);
+      if (!isNativeMobile) {
+        try {
+          const res = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
+          if (res.ok) {
+            const info = await res.json();
+            if (info && info.build && info.build !== APP_BUILD) {
+              setUpdateAvailable(true);
+              setLatestRemoteVersion(info.version || '');
+            } else {
+              setUpdateAvailable(false);
+            }
           }
+        } catch (e) {
+          // Ignore offline checks
         }
-      } catch (e) {
-        // Ignore offline checks
       }
 
       const now = Date.now();
@@ -163,6 +171,7 @@ export default function App() {
     };
 
     checkVersionAndPull();
+    const intervalId = setInterval(checkVersionAndPull, 60000);
     const onFocus = () => checkVersionAndPull();
     const onVisibility = () => {
       if (document.visibilityState === 'visible') checkVersionAndPull();
@@ -170,6 +179,7 @@ export default function App() {
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
+      clearInterval(intervalId);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
@@ -443,6 +453,20 @@ export default function App() {
   };
 
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
+
+  const handleApplyWebUpdate = async () => {
+    try {
+      if ('caches' in window) {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map(k => window.caches.delete(k)));
+      }
+    } catch (e) {
+      // Ignore cache clear failures
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.set('v', String(Date.now()));
+    window.location.replace(url.toString());
+  };
 
   const handleManualCloudSync = async () => {
     setIsSyncingCloud(true);
@@ -1261,7 +1285,7 @@ export default function App() {
             {updateAvailable && (
               <button
                 type="button"
-                onClick={() => window.location.reload()}
+                onClick={handleApplyWebUpdate}
                 style={{
                   background: '#16a34a',
                   color: '#fff',
@@ -1275,8 +1299,9 @@ export default function App() {
                   alignItems: 'center',
                   gap: '6px'
                 }}
+                title="A new web version has been published. Tap to load it now."
               >
-                <RefreshCw size={14} /> Update Ready — Tap to Reload
+                <RefreshCw size={14} /> Update{latestRemoteVersion ? ` (${latestRemoteVersion})` : ''} Ready — Tap to Reload
               </button>
             )}
             <button
