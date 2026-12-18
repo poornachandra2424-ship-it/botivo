@@ -2,6 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { dbAdapter } from '../db/dbAdapter';
 import ExcelJS from 'exceljs';
 import { compareNewestFirst } from '../utils/sortUtils';
+import {
+  computeQtyFromAmountAndRate,
+  computeAmountFromQtyAndRate,
+  isDieselExpense,
+  matchExpensePreset,
+  computeExpenditureDashboard
+} from '../utils/expenditureUtils';
 import { 
   Wallet, 
   Plus, 
@@ -113,15 +120,23 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
   const [referenceNo, setReferenceNo] = useState('');
   const [notes, setNotes] = useState('');
   const [saveAsPreset, setSaveAsPreset] = useState(false);
+  const [selectedPresetId, setSelectedPresetId] = useState('');
+  const [calcSource, setCalcSource] = useState('qty'); // 'qty' | 'amount'
 
   // Filters & Period View States for Statements
   const [periodFilter, setPeriodFilter] = useState('ONGOING_MONTH'); // 'ONGOING_MONTH' | 'LAST_50' | 'MONTH:YYYY-MM' | 'ALL_TIME'
   const [filterCategory, setFilterCategory] = useState('all');
   const [filterAsset, setFilterAsset] = useState('all');
   const [filterPayMode, setFilterPayMode] = useState('all');
+  const [filterPrefixType, setFilterPrefixType] = useState('ALL'); // 'ALL' | 'PREFIX' | 'NON_PREFIX' | 'PRESET:<id>'
   const [filterStartDate, setFilterStartDate] = useState('');
   const [filterEndDate, setFilterEndDate] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
+
+  // Expenditure Dashboard Breakdown Modal States
+  const [inspectedDashboardCard, setInspectedDashboardCard] = useState(null); // null | { kind: 'diesel' | 'preset' | 'non_prefix', presetId?: string }
+  const [inlineDieselRate, setInlineDieselRate] = useState('');
+  const [savingDieselRate, setSavingDieselRate] = useState(false);
 
   // Asset Modal States
   const [assetModalOpen, setAssetModalOpen] = useState(false);
@@ -240,41 +255,118 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
     setExpenseSeq(nextSeq);
   };
 
-  // Auto-calculate Total Amount when Quantity or Unit Rate changes
+  // Bidirectional auto-calculation: Qty <-> Total Amount using Unit Rate (e.g., Diesel Amount -> Liters)
   const handleQtyChange = (val) => {
     setQuantity(val);
-    const q = parseFloat(val);
-    const r = parseFloat(unitRate);
-    if (!isNaN(q) && !isNaN(r) && q > 0 && r > 0) {
-      setTotalAmount((q * r).toFixed(2));
+    setCalcSource('qty');
+    const calcAmt = computeAmountFromQtyAndRate(val, unitRate);
+    if (calcAmt !== '') {
+      setTotalAmount(calcAmt);
+    }
+  };
+
+  const handleTotalAmountChange = (val) => {
+    setTotalAmount(val);
+    setCalcSource('amount');
+    const calcQty = computeQtyFromAmountAndRate(val, unitRate);
+    if (calcQty !== '') {
+      setQuantity(calcQty);
     }
   };
 
   const handleRateChange = (val) => {
     setUnitRate(val);
-    const q = parseFloat(quantity);
-    const r = parseFloat(val);
-    if (!isNaN(q) && !isNaN(r) && q > 0 && r > 0) {
-      setTotalAmount((q * r).toFixed(2));
+    if (calcSource === 'amount' && parseFloat(totalAmount) > 0) {
+      const calcQty = computeQtyFromAmountAndRate(totalAmount, val);
+      if (calcQty !== '') setQuantity(calcQty);
+    } else if (parseFloat(quantity) > 0) {
+      const calcAmt = computeAmountFromQtyAndRate(quantity, val);
+      if (calcAmt !== '') setTotalAmount(calcAmt);
+    } else if (parseFloat(totalAmount) > 0) {
+      const calcQty = computeQtyFromAmountAndRate(totalAmount, val);
+      if (calcQty !== '') setQuantity(calcQty);
     }
   };
 
   // When user selects a Preset Item, auto-populate details
   const handleSelectPreset = (pId) => {
-    if (!pId) return;
+    setSelectedPresetId(pId);
+    if (!pId) {
+      setItemName('');
+      setUnitRate('');
+      setUnit('Unit');
+      setQuantity('');
+      setTotalAmount('');
+      setCalcSource('qty');
+      return;
+    }
     const p = presets.find(item => item.id === pId);
     if (!p) return;
 
     setItemName(p.item_name);
     if (p.category) setCategory(p.category);
     setUnit(p.unit || 'Unit');
-    if (p.default_rate) {
-      setUnitRate(p.default_rate.toString());
-      const q = parseFloat(quantity) || 1;
-      setTotalAmount((q * parseFloat(p.default_rate)).toFixed(2));
-    }
+    const defRate = p.default_rate ? String(p.default_rate) : '';
+    setUnitRate(defRate);
+
     if (p.default_expense_for) {
       setExpenseFor(p.default_expense_for);
+    }
+
+    if (defRate && parseFloat(defRate) > 0) {
+      if (isDieselExpense(p)) {
+        // For Diesel, users enter ₹ amount paid; auto-calculate liters if amount is already typed
+        setCalcSource('amount');
+        if (parseFloat(totalAmount) > 0) {
+          setQuantity(computeQtyFromAmountAndRate(totalAmount, defRate));
+        } else {
+          setQuantity('');
+        }
+      } else if (parseFloat(quantity) > 0) {
+        setTotalAmount(computeAmountFromQtyAndRate(quantity, defRate));
+      } else if (parseFloat(totalAmount) > 0) {
+        setQuantity(computeQtyFromAmountAndRate(totalAmount, defRate));
+      }
+    }
+  };
+
+  // Quick Save / Update Diesel Prefix Rate directly from Dashboard Modal
+  const handleQuickSaveDieselRate = async (e) => {
+    e?.preventDefault();
+    const rateVal = parseFloat(inlineDieselRate);
+    if (isNaN(rateVal) || rateVal <= 0) {
+      onNotify?.("Please enter a valid Diesel rate per Liter (₹)", "warning");
+      return;
+    }
+    setSavingDieselRate(true);
+    try {
+      const existingDieselPreset = presets.find(p => isDieselExpense(p));
+      if (existingDieselPreset) {
+        const updated = { ...existingDieselPreset, default_rate: rateVal, unit: existingDieselPreset.unit || 'Ltr' };
+        await dbAdapter.query('ExpensePresets', 'update', updated);
+        setPresets(prev => prev.map(p => (p.id === updated.id ? updated : p)));
+      } else {
+        const fuelCat = categories.find(c => (c.category_name || '').toLowerCase().includes('fuel'))?.category_name
+          || categories[0]?.category_name
+          || 'Fuel / Diesel / Oil';
+        const newPreset = {
+          id: dbAdapter.generateId ? dbAdapter.generateId() : `preset_${Date.now()}`,
+          item_name: 'Diesel',
+          category: fuelCat,
+          unit: 'Ltr',
+          default_rate: rateVal,
+          default_expense_for: vehicles?.[0] ? `Truck: ${vehicles[0].vehicle_number}` : (assets?.[0]?.asset_name || 'General Factory Running'),
+          notes: 'Auto-created Diesel prefix rate preset'
+        };
+        await dbAdapter.query('ExpensePresets', 'insert', newPreset);
+        setPresets(prev => [...prev, newPreset]);
+      }
+      onNotify?.(`Diesel prefix rate updated to ₹${rateVal.toFixed(2)}/Ltr`, "success");
+    } catch (err) {
+      console.error("Error updating diesel rate:", err);
+      onNotify?.("Failed to update Diesel prefix rate", "error");
+    } finally {
+      setSavingDieselRate(false);
     }
   };
 
@@ -324,17 +416,21 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
       if (match) matchedVehicleId = match.id;
     }
 
+    const effectiveRate = parseFloat(unitRate) || null;
+    const effectiveQty = parseFloat(quantity) || (effectiveRate && effectiveRate > 0 ? parseFloat(computeQtyFromAmountAndRate(finalAmt, effectiveRate)) : null);
+
     const newExpense = {
       id: dbAdapter.generateId ? dbAdapter.generateId() : `exp_${Date.now()}`,
       expense_id: currentExpenseId,
       expense_date: expenseDate,
       category: finalCategory,
       item_name: finalItem,
+      preset_id: selectedPresetId || null,
       expense_for: finalExpenseFor,
       vehicle_id: matchedVehicleId,
-      quantity: parseFloat(quantity) || null,
+      quantity: effectiveQty,
       unit: unit.trim() || 'Unit',
-      unit_rate: parseFloat(unitRate) || null,
+      unit_rate: effectiveRate,
       amount: finalAmt,
       paid_to: paidTo.trim() || 'N/A',
       payment_mode: paymentMode,
@@ -380,6 +476,8 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
       setReferenceNo('');
       setNotes('');
       setSaveAsPreset(false);
+      setSelectedPresetId('');
+      setCalcSource('qty');
       setCustomCategory('');
       setCustomExpenseFor('');
     } catch (err) {
@@ -622,7 +720,32 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
     }
   };
 
-  // Filter vouchers based on Period, Category, Asset, PayMode, and Search
+  // Scope expenses to active period first (used for Display Dashboard cards so they reflect the full period)
+  const periodScopedExpenses = expenses.filter(e => {
+    if (periodFilter === 'ONGOING_MONTH') {
+      if (!e.expense_date || !e.expense_date.startsWith(currentYM)) return false;
+    } else if (periodFilter.startsWith('MONTH:')) {
+      const targetYM = periodFilter.replace('MONTH:', '');
+      if (!e.expense_date || !e.expense_date.startsWith(targetYM)) return false;
+    } else if (periodFilter === 'ALL_TIME') {
+      if (filterStartDate && e.expense_date < filterStartDate) return false;
+      if (filterEndDate && e.expense_date > filterEndDate) return false;
+    }
+    return true;
+  }).sort((a, b) => compareNewestFirst(a, b, ['expense_date'], ['expense_id']));
+
+  const dashboardExpensesScope = periodFilter === 'LAST_50' ? periodScopedExpenses.slice(0, 50) : periodScopedExpenses;
+  const dashboardData = computeExpenditureDashboard({
+    expenses: dashboardExpensesScope,
+    presets,
+    vehicles
+  });
+
+  const activeInspectedPresetCard = inspectedDashboardCard?.kind === 'preset'
+    ? dashboardData.presetCards.find(c => c.id === inspectedDashboardCard.presetId)
+    : null;
+
+  // Filter vouchers based on Period, Prefix Type, Category, Asset, PayMode, and Search
   const filteredExpenses = expenses.filter(e => {
     // 1. Period filter: default is Ongoing Month (hides previous months from current screen)
     if (periodFilter === 'ONGOING_MONTH') {
@@ -632,22 +755,43 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
       if (!e.expense_date || !e.expense_date.startsWith(targetYM)) return false;
     }
 
-    // 2. Category filter
+    // 2. Prefix / Non-Prefix / Specific Preset filter
+    if (filterPrefixType !== 'ALL') {
+      const matched = matchExpensePreset(e, presets);
+      const hasDieselPreset = presets.some(p => isDieselExpense(p));
+      if (filterPrefixType === 'PREFIX') {
+        if (!matched && !(!hasDieselPreset && isDieselExpense(e))) return false;
+      } else if (filterPrefixType === 'NON_PREFIX') {
+        if (matched || (!hasDieselPreset && isDieselExpense(e))) return false;
+      } else if (filterPrefixType === 'PRESET:__auto_diesel__') {
+        if (!isDieselExpense(e)) return false;
+      } else if (filterPrefixType.startsWith('PRESET:')) {
+        const targetId = filterPrefixType.replace('PRESET:', '');
+        if (!matched || matched.id !== targetId) return false;
+      }
+    }
+
+    // 3. Category filter
     if (filterCategory !== 'all' && e.category !== filterCategory) return false;
 
-    // 3. Asset / Machine filter
-    if (filterAsset !== 'all' && e.expense_for !== filterAsset) return false;
+    // 4. Asset / Machine / Vehicle filter
+    if (filterAsset !== 'all') {
+      const baseAssetName = filterAsset.split(' (')[0];
+      if (e.expense_for !== filterAsset && e.expense_for !== baseAssetName && !(e.expense_for || '').startsWith(baseAssetName)) {
+        return false;
+      }
+    }
 
-    // 4. Payment mode filter
+    // 5. Payment mode filter
     if (filterPayMode !== 'all' && e.payment_mode !== filterPayMode) return false;
 
-    // 5. Manual date range (only when in ALL_TIME mode)
+    // 6. Manual date range (only when in ALL_TIME mode)
     if (periodFilter === 'ALL_TIME') {
       if (filterStartDate && e.expense_date < filterStartDate) return false;
       if (filterEndDate && e.expense_date > filterEndDate) return false;
     }
 
-    // 6. Search term
+    // 7. Search term
     if (searchTerm.trim()) {
       const term = searchTerm.toLowerCase();
       const matchId = (e.expense_id || '').toLowerCase().includes(term);
@@ -915,6 +1059,74 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
               <Wallet size={20} style={{ color: '#0d9488' }} />
             </div>
 
+            {/* 1-Click Pre-Fix Quick Select Pills */}
+            <div style={{
+              marginBottom: '16px',
+              padding: '10px 12px',
+              borderRadius: '10px',
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border-color)'
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
+                <span style={{ fontSize: '0.78rem', fontWeight: '800', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>
+                  ⚡ Quick Pre-Fix Expenditures (Click to load prefix rate & unit)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSubTab('masters');
+                    setMasterSubTab('presets');
+                  }}
+                  style={{ background: 'none', border: 'none', color: '#0d9488', fontSize: '0.76rem', cursor: 'pointer', fontWeight: '700' }}
+                >
+                  + Configure Pre-Fix Rates
+                </button>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                {presets.map(p => {
+                  const isActive = selectedPresetId === p.id;
+                  const dieselTag = isDieselExpense(p);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleSelectPreset(p.id)}
+                      style={{
+                        padding: '6px 12px',
+                        borderRadius: '8px',
+                        fontSize: '0.8rem',
+                        fontWeight: '700',
+                        cursor: 'pointer',
+                        border: isActive ? '2px solid #0d9488' : '1px solid var(--border-color)',
+                        background: isActive ? 'rgba(13, 148, 136, 0.14)' : 'var(--bg-primary)',
+                        color: isActive ? '#0d9488' : 'var(--text-primary)'
+                      }}
+                    >
+                      {dieselTag ? '⛽ ' : '📦 '}
+                      {p.item_name}
+                      {p.default_rate ? ` (₹${p.default_rate}/${p.unit || 'Unit'})` : ''}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => handleSelectPreset('')}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: '8px',
+                    fontSize: '0.8rem',
+                    fontWeight: '700',
+                    cursor: 'pointer',
+                    border: !selectedPresetId ? '2px solid #f59e0b' : '1px solid var(--border-color)',
+                    background: !selectedPresetId ? 'rgba(245, 158, 11, 0.12)' : 'var(--bg-primary)',
+                    color: !selectedPresetId ? '#b45309' : 'var(--text-secondary)'
+                  }}
+                >
+                  ✏️ Non-Prefix / Custom Expense
+                </button>
+              </div>
+            </div>
+
             {/* Row 1: Expense ID & Date */}
             <div className="form-grid">
               {/* Expense Voucher ID */}
@@ -975,10 +1187,10 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
                   </button>
                 </label>
                 <select 
+                  value={selectedPresetId}
                   onChange={(e) => handleSelectPreset(e.target.value)}
-                  defaultValue=""
                 >
-                  <option value="">-- Choose From Pre-Set Items --</option>
+                  <option value="">-- Non-Prefix / Custom Item --</option>
                   {presets.map(p => (
                     <option key={p.id} value={p.id}>
                       {p.item_name} ({p.category}) {p.default_rate ? `[₹${p.default_rate}/${p.unit}]` : ''}
@@ -1090,15 +1302,17 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
             <div className="form-grid" style={{ marginTop: '16px' }}>
               {/* Quantity */}
               <div className="form-group">
-                <label>Quantity (Optional)</label>
+                <label>
+                  Quantity {parseFloat(unitRate) > 0 && `(Auto-calculated from ₹ if left to Amount)`}
+                </label>
                 <div style={{ display: 'flex', gap: '6px' }}>
                   <input 
                     type="number" 
                     step="0.01"
                     value={quantity}
                     onChange={(e) => handleQtyChange(e.target.value)}
-                    placeholder="e.g. 5"
-                    style={{ flex: 1.5 }}
+                    placeholder="e.g. 5 or auto Liters"
+                    style={{ flex: 1.5, fontWeight: '700' }}
                   />
                   <input 
                     type="text"
@@ -1108,17 +1322,27 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
                     style={{ flex: 1 }}
                   />
                 </div>
+                {parseFloat(unitRate) > 0 && parseFloat(quantity) > 0 && parseFloat(totalAmount) > 0 && (
+                  <div style={{ fontSize: '0.74rem', color: '#0d9488', fontWeight: '700', marginTop: '4px' }}>
+                    {calcSource === 'amount'
+                      ? `⛽ Auto-counted: ${quantity} ${unit || 'Unit'} (₹${totalAmount} ÷ ₹${unitRate}/${unit || 'Unit'})`
+                      : `✅ ${quantity} ${unit || 'Unit'} × ₹${unitRate} = ₹${totalAmount}`}
+                  </div>
+                )}
               </div>
 
               {/* Rate per Unit */}
               <div className="form-group">
-                <label>Unit Rate (₹) (Optional)</label>
+                <label>
+                  Prefix / Unit Rate (₹ / {unit || 'Unit'})
+                </label>
                 <input 
                   type="number" 
                   step="0.01"
                   value={unitRate}
                   onChange={(e) => handleRateChange(e.target.value)}
-                  placeholder="e.g. 180.00"
+                  placeholder="e.g. 94.00 or 180.00"
+                  style={{ fontWeight: '700' }}
                 />
               </div>
 
@@ -1126,13 +1350,15 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
               <div className="form-group">
                 <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span style={{ fontWeight: '800', color: '#0d9488' }}>Total Amount Paid (₹) *</span>
-                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>100% Cash / Settled</span>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                    {parseFloat(unitRate) > 0 ? 'Enter ₹ to auto-count qty/Ltr' : '100% Cash / Settled'}
+                  </span>
                 </label>
                 <input 
                   type="number" 
                   step="0.01"
                   value={totalAmount}
-                  onChange={(e) => setTotalAmount(e.target.value)}
+                  onChange={(e) => handleTotalAmountChange(e.target.value)}
                   placeholder="0.00"
                   required
                   style={{ fontWeight: '800', fontSize: '1.15rem', color: '#0d9488', borderColor: '#0d9488' }}
@@ -1233,6 +1459,208 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
       {/* ========================================================================= */}
       {activeSubTab === 'statement' && (
         <div>
+          {/* FACTORY EXPENDITURE DISPLAY DASHBOARD (PRE-FIX & NON-PREFIX CARDS) */}
+          <div style={{
+            background: 'var(--bg-secondary)',
+            border: '1px solid var(--border-color)',
+            borderRadius: '14px',
+            padding: '16px',
+            marginBottom: '20px'
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: '800', color: 'var(--text-primary)' }}>
+                  📊 Factory Expenditure Display Dashboard
+                </h3>
+                <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                  Click Diesel to view vehicle-wise Liter consumption, click Taper Roll / Pre-Fix cards for qty &amp; spend, or inspect Non-Prefix expenses
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '0.78rem', fontWeight: '700', padding: '4px 10px', borderRadius: '8px', background: 'rgba(13, 148, 136, 0.12)', color: '#0d9488' }}>
+                  Pre-Fix Total: ₹{dashboardData.prefixTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                </span>
+                <span style={{ fontSize: '0.78rem', fontWeight: '700', padding: '4px 10px', borderRadius: '8px', background: 'rgba(245, 158, 11, 0.14)', color: '#b45309' }}>
+                  Non-Prefix Total: ₹{dashboardData.nonPrefixSummary.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                </span>
+              </div>
+            </div>
+
+            <div style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(225px, 1fr))',
+              gap: '12px'
+            }}>
+              {dashboardData.presetCards.map(card => {
+                const isDiesel = card.isDiesel;
+                const activeVehicleCount = isDiesel
+                  ? dashboardData.dieselSummary.vehicles.filter(v => v.fillCount > 0).length
+                  : 0;
+                return (
+                  <div
+                    key={card.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      if (isDiesel) {
+                        setInlineDieselRate(dashboardData.dieselSummary.ratePerLiter ? String(dashboardData.dieselSummary.ratePerLiter) : '');
+                        setInspectedDashboardCard({ kind: 'diesel' });
+                      } else {
+                        setInspectedDashboardCard({ kind: 'preset', presetId: card.id });
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        if (isDiesel) {
+                          setInlineDieselRate(dashboardData.dieselSummary.ratePerLiter ? String(dashboardData.dieselSummary.ratePerLiter) : '');
+                          setInspectedDashboardCard({ kind: 'diesel' });
+                        } else {
+                          setInspectedDashboardCard({ kind: 'preset', presetId: card.id });
+                        }
+                      }
+                    }}
+                    style={{
+                      background: isDiesel
+                        ? 'linear-gradient(135deg, rgba(2, 132, 199, 0.10), rgba(13, 148, 136, 0.10))'
+                        : 'var(--bg-primary)',
+                      border: isDiesel
+                        ? '2px solid rgba(2, 132, 199, 0.45)'
+                        : '1px solid var(--border-color)',
+                      borderRadius: '12px',
+                      padding: '12px 14px',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      gap: '8px'
+                    }}
+                  >
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+                        <span style={{ fontWeight: '800', fontSize: '0.95rem', color: 'var(--text-primary)' }}>
+                          {isDiesel ? '⛽ ' : '📦 '}{card.title}
+                        </span>
+                        <span style={{
+                          fontSize: '0.66rem',
+                          fontWeight: '800',
+                          padding: '2px 7px',
+                          borderRadius: '6px',
+                          background: isDiesel ? '#e0f2fe' : 'rgba(13, 148, 136, 0.14)',
+                          color: isDiesel ? '#0369a1' : '#0d9488'
+                        }}>
+                          {isDiesel ? 'DIESEL' : 'PRE-FIX'}
+                        </span>
+                      </div>
+
+                      <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '6px' }}>
+                        Prefix Rate:{' '}
+                        <strong>
+                          {card.prefixRate > 0 ? `₹${card.prefixRate}/${card.unit}` : 'Not Set'}
+                        </strong>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' }}>
+                        <div>
+                          <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: '700' }}>
+                            {isDiesel ? 'Total Liters' : `Total ${card.unit}`}
+                          </div>
+                          <div style={{ fontSize: '1.1rem', fontWeight: '900', color: isDiesel ? '#0369a1' : '#0d9488' }}>
+                            {(isDiesel ? dashboardData.dieselSummary.totalLiters : card.totalQty).toLocaleString('en-IN', { maximumFractionDigits: 2 })} {card.unit}
+                          </div>
+                        </div>
+                        <div style={{ textAlign: 'right' }}>
+                          <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: '700' }}>
+                            Amount Spent
+                          </div>
+                          <div style={{ fontSize: '1rem', fontWeight: '800', color: 'var(--text-primary)' }}>
+                            ₹{(isDiesel ? dashboardData.dieselSummary.totalAmount : card.totalAmount).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', borderTop: '1px dashed var(--border-color)', paddingTop: '6px' }}>
+                      <span style={{ color: 'var(--text-secondary)', fontWeight: '600' }}>
+                        {isDiesel
+                          ? `${vehicles.length} vehicles • ${activeVehicleCount} fueled`
+                          : `${card.entryCount} ${card.entryCount === 1 ? 'entry' : 'entries'}`}
+                      </span>
+                      <span style={{ color: isDiesel ? '#0369a1' : '#0d9488', fontWeight: '700' }}>
+                        {isDiesel ? 'View Vehicles →' : 'View Details →'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* NON-PREFIX / UNPLANNED EXPENDITURES CARD */}
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => setInspectedDashboardCard({ kind: 'non_prefix' })}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setInspectedDashboardCard({ kind: 'non_prefix' }); }}
+                style={{
+                  background: 'rgba(245, 158, 11, 0.08)',
+                  border: '1px solid rgba(245, 158, 11, 0.45)',
+                  borderRadius: '12px',
+                  padding: '12px 14px',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  gap: '8px'
+                }}
+              >
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+                    <span style={{ fontWeight: '800', fontSize: '0.95rem', color: 'var(--text-primary)' }}>
+                      🧾 Non-Prefix Expenses
+                    </span>
+                    <span style={{
+                      fontSize: '0.66rem',
+                      fontWeight: '800',
+                      padding: '2px 7px',
+                      borderRadius: '6px',
+                      background: '#fef3c7',
+                      color: '#b45309'
+                    }}>
+                      NON-PREFIX
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '6px' }}>
+                    Repairs, Spares, Miscellaneous &amp; Unplanned Costs
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' }}>
+                    <div>
+                      <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: '700' }}>
+                        Spend Happened
+                      </div>
+                      <div style={{ fontSize: '1.15rem', fontWeight: '900', color: '#b45309' }}>
+                        ₹{dashboardData.nonPrefixSummary.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                      </div>
+                    </div>
+                    <div style={{ textAlign: 'right' }}>
+                      <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: '700' }}>
+                        Entries
+                      </div>
+                      <div style={{ fontSize: '1rem', fontWeight: '800', color: 'var(--text-primary)' }}>
+                        {dashboardData.nonPrefixSummary.entryCount}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', borderTop: '1px dashed rgba(245, 158, 11, 0.35)', paddingTop: '6px' }}>
+                  <span style={{ color: 'var(--text-secondary)', fontWeight: '600' }}>
+                    {dashboardData.nonPrefixSummary.categoryBreakdown.length} categories
+                  </span>
+                  <span style={{ color: '#b45309', fontWeight: '700' }}>
+                    Inspect Breakdown →
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
           {/* KPI Summary Cards */}
           <div style={{
             display: 'grid',
@@ -1241,19 +1669,19 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
             marginBottom: '24px'
           }}>
             <div className="form-section" style={{ padding: '16px', margin: 0 }}>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 'bold' }}>Total Entries</span>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 'bold' }}>Filtered Entries</span>
               <h3 style={{ fontSize: '1.5rem', fontWeight: '800', margin: '6px 0 0 0', color: 'var(--text-primary)' }}>{totalEntriesCount}</h3>
             </div>
             <div className="form-section" style={{ padding: '16px', margin: 0 }}>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 'bold' }}>Total Spend (₹)</span>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 'bold' }}>Filtered Total Spend (₹)</span>
               <h3 style={{ fontSize: '1.5rem', fontWeight: '800', margin: '6px 0 0 0', color: '#0d9488' }}>₹{totalSpendAmount.toFixed(2)}</h3>
             </div>
             <div className="form-section" style={{ padding: '16px', margin: 0 }}>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 'bold' }}>Fuel & Diesel Spend</span>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 'bold' }}>Fuel &amp; Diesel Spend</span>
               <h3 style={{ fontSize: '1.5rem', fontWeight: '800', margin: '6px 0 0 0', color: 'var(--accent)' }}>₹{totalFuelSpend.toFixed(2)}</h3>
             </div>
             <div className="form-section" style={{ padding: '16px', margin: 0 }}>
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 'bold' }}>Repairs & Maintenance</span>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 'bold' }}>Repairs &amp; Maintenance</span>
               <h3 style={{ fontSize: '1.5rem', fontWeight: '800', margin: '6px 0 0 0', color: '#f59e0b' }}>₹{totalRepairsSpend.toFixed(2)}</h3>
             </div>
             <div className="form-section" style={{ padding: '16px', margin: 0 }}>
@@ -1342,6 +1770,39 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
                   <option value="BANK / UPI">BANK / UPI</option>
                   <option value="CHEQUE">CHEQUE</option>
                 </select>
+
+                {/* Filter Pre-Fix vs Non-Prefix */}
+                <select
+                  value={filterPrefixType}
+                  onChange={(e) => setFilterPrefixType(e.target.value)}
+                  style={{ height: '38px', fontSize: '0.85rem', fontWeight: filterPrefixType !== 'ALL' ? '700' : '400' }}
+                >
+                  <option value="ALL">All Types (Pre-Fix &amp; Non-Prefix)</option>
+                  <option value="PREFIX">Pre-Fix Items Only</option>
+                  <option value="NON_PREFIX">Non-Prefix Only</option>
+                  {dashboardData.presetCards.map(c => (
+                    <option key={c.id} value={`PRESET:${c.id}`}>
+                      {c.isDiesel ? '⛽ ' : '📦 '}{c.title}
+                    </option>
+                  ))}
+                </select>
+
+                {(filterPrefixType !== 'ALL' || filterCategory !== 'all' || filterAsset !== 'all' || filterPayMode !== 'all' || searchTerm) && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    style={{ height: '38px', fontSize: '0.8rem', padding: '0 10px' }}
+                    onClick={() => {
+                      setFilterPrefixType('ALL');
+                      setFilterCategory('all');
+                      setFilterAsset('all');
+                      setFilterPayMode('all');
+                      setSearchTerm('');
+                    }}
+                  >
+                    Clear Filters
+                  </button>
+                )}
 
                 {/* Date range only shown in ALL_TIME mode */}
                 {periodFilter === 'ALL_TIME' && (
@@ -2344,6 +2805,409 @@ export default function ExpenditureManagement({ onNotify, onSave }) {
                 style={{ background: '#0d9488', borderColor: '#0d9488', display: 'flex', alignItems: 'center', gap: '6px' }}
               >
                 <Printer size={15} /> Print Voucher
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL 5: DIESEL VEHICLE CONSUMPTION MODAL (CLICKED ON DIESEL CARD)        */}
+      {/* ========================================================================= */}
+      {inspectedDashboardCard?.kind === 'diesel' && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          background: 'rgba(0, 0, 0, 0.6)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 1000,
+          backdropFilter: 'blur(3px)'
+        }}>
+          <div style={{
+            background: 'var(--bg-primary)',
+            color: 'var(--text-primary)',
+            borderRadius: '14px',
+            width: '92%',
+            maxWidth: '720px',
+            maxHeight: '90vh',
+            padding: '24px',
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+            border: '1px solid var(--border-color)',
+            overflowY: 'auto'
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid var(--border-color)', paddingBottom: '12px', marginBottom: '14px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: '800' }}>⛽ Diesel Consumption by Vehicle</h3>
+                <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                  Total Consumed: <strong style={{ color: '#0369a1' }}>{dashboardData.dieselSummary.totalLiters.toLocaleString('en-IN', { maximumFractionDigits: 2 })} Ltr</strong>
+                  {' • '}
+                  Total Spend: <strong style={{ color: '#0d9488' }}>₹{dashboardData.dieselSummary.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong>
+                  {' • '}
+                  {dashboardData.dieselSummary.fillCount} fills
+                </div>
+              </div>
+              <button type="button" className="btn btn-secondary" onClick={() => setInspectedDashboardCard(null)} style={{ padding: '4px 10px' }}>×</button>
+            </div>
+
+            {/* Inline Diesel Prefix Rate Setter */}
+            <form onSubmit={handleQuickSaveDieselRate} style={{
+              background: 'var(--bg-secondary)',
+              padding: '12px',
+              borderRadius: '10px',
+              border: '1px solid var(--border-color)',
+              marginBottom: '16px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '10px'
+            }}>
+              <div>
+                <div style={{ fontSize: '0.8rem', fontWeight: '800' }}>Prefix Diesel Rate (₹ / Ltr)</div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+                  Used to auto-count liters whenever you enter ₹ Amount in Expense Entry
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={inlineDieselRate}
+                  onChange={(e) => setInlineDieselRate(e.target.value)}
+                  placeholder="e.g. 94.00"
+                  style={{ width: '110px', fontWeight: '800', padding: '6px 10px' }}
+                />
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={savingDieselRate}
+                  style={{ background: '#0d9488', borderColor: '#0d9488', padding: '6px 14px', fontSize: '0.8rem', fontWeight: '700' }}
+                >
+                  {savingDieselRate ? 'Saving...' : 'Save Prefix Rate'}
+                </button>
+              </div>
+            </form>
+
+            {/* Vehicles Table */}
+            <div className="table-wrapper" style={{ margin: 0, marginBottom: '16px' }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Vehicle / Machine</th>
+                    <th style={{ textAlign: 'right' }}>Liters Consumed</th>
+                    <th style={{ textAlign: 'right' }}>Amount (₹)</th>
+                    <th style={{ textAlign: 'center' }}>Fills</th>
+                    <th style={{ textAlign: 'right' }}>Quick Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dashboardData.dieselSummary.vehicles.length === 0 ? (
+                    <tr>
+                      <td colSpan="5" style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
+                        No vehicles registered in Vehicle Directory or diesel logs recorded for this period yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    dashboardData.dieselSummary.vehicles.map(v => (
+                      <tr key={v.key}>
+                        <td>
+                          <strong>{v.isRegisteredVehicle ? `🚚 ${v.vehicleNumber}` : `⚙️ ${v.label}`}</strong>
+                          {v.vehicleType && (
+                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                              {v.vehicleType} {v.lastFillDate ? `• Last fill: ${v.lastFillDate}` : ''}
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ textAlign: 'right', fontWeight: '800', color: v.totalLiters > 0 ? '#0369a1' : 'var(--text-muted)' }}>
+                          {v.totalLiters.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} Ltr
+                        </td>
+                        <td style={{ textAlign: 'right', fontWeight: '800', color: v.totalAmount > 0 ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+                          ₹{v.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                        </td>
+                        <td style={{ textAlign: 'center' }}>{v.fillCount}</td>
+                        <td style={{ textAlign: 'right' }}>
+                          <div style={{ display: 'inline-flex', gap: '6px' }}>
+                            {v.fillCount > 0 && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ padding: '4px 8px', fontSize: '0.74rem' }}
+                                onClick={() => {
+                                  if (dashboardData.dieselSummary.dieselPresetId) {
+                                    setFilterPrefixType(`PRESET:${dashboardData.dieselSummary.dieselPresetId}`);
+                                  } else {
+                                    setFilterPrefixType('PRESET:__auto_diesel__');
+                                  }
+                                  setFilterAsset(v.isRegisteredVehicle ? `Truck: ${v.vehicleNumber}` : v.label);
+                                  setInspectedDashboardCard(null);
+                                }}
+                              >
+                                Filter Log
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              style={{ padding: '4px 8px', fontSize: '0.74rem', background: '#0d9488', borderColor: '#0d9488' }}
+                              onClick={() => {
+                                const dPreset = presets.find(p => isDieselExpense(p));
+                                if (dPreset) {
+                                  handleSelectPreset(dPreset.id);
+                                } else {
+                                  setSelectedPresetId('');
+                                  setItemName('Diesel');
+                                  setUnit('Ltr');
+                                  if (dashboardData.dieselSummary.ratePerLiter > 0) {
+                                    setUnitRate(String(dashboardData.dieselSummary.ratePerLiter));
+                                  }
+                                  setCalcSource('amount');
+                                }
+                                setExpenseFor(v.isRegisteredVehicle ? `Truck: ${v.vehicleNumber}` : v.label);
+                                setActiveSubTab('entry');
+                                setInspectedDashboardCard(null);
+                              }}
+                            >
+                              + Add Diesel
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', borderTop: '1px solid var(--border-color)', paddingTop: '12px' }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setFilterPrefixType(dashboardData.dieselSummary.dieselPresetId ? `PRESET:${dashboardData.dieselSummary.dieselPresetId}` : 'PRESET:__auto_diesel__');
+                  setFilterAsset('all');
+                  setInspectedDashboardCard(null);
+                }}
+              >
+                Show All Diesel Logs in Table
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={() => setInspectedDashboardCard(null)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL 6: PRE-FIX ITEM BREAKDOWN MODAL (TAPER ROLL & OTHER PRE-SETS)       */}
+      {/* ========================================================================= */}
+      {activeInspectedPresetCard && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          background: 'rgba(0, 0, 0, 0.6)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 1000,
+          backdropFilter: 'blur(3px)'
+        }}>
+          <div style={{
+            background: 'var(--bg-primary)',
+            color: 'var(--text-primary)',
+            borderRadius: '14px',
+            width: '92%',
+            maxWidth: '640px',
+            maxHeight: '90vh',
+            padding: '24px',
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+            border: '1px solid var(--border-color)',
+            overflowY: 'auto'
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid var(--border-color)', paddingBottom: '12px', marginBottom: '14px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: '800' }}>📦 {activeInspectedPresetCard.title} Breakdown</h3>
+                <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                  Total Qty: <strong style={{ color: '#0d9488' }}>{activeInspectedPresetCard.totalQty.toLocaleString('en-IN', { maximumFractionDigits: 2 })} {activeInspectedPresetCard.unit}</strong>
+                  {' • '}
+                  Total Spend: <strong>₹{activeInspectedPresetCard.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong>
+                  {activeInspectedPresetCard.prefixRate > 0 ? ` • Prefix Rate: ₹${activeInspectedPresetCard.prefixRate}/${activeInspectedPresetCard.unit}` : ''}
+                </div>
+              </div>
+              <button type="button" className="btn btn-secondary" onClick={() => setInspectedDashboardCard(null)} style={{ padding: '4px 10px' }}>×</button>
+            </div>
+
+            <div className="table-wrapper" style={{ margin: 0, marginBottom: '16px' }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Asset / Machine</th>
+                    <th style={{ textAlign: 'right' }}>Qty ({activeInspectedPresetCard.unit})</th>
+                    <th style={{ textAlign: 'right' }}>Amount (₹)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activeInspectedPresetCard.entries.length === 0 ? (
+                    <tr>
+                      <td colSpan="4" style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
+                        No {activeInspectedPresetCard.title} entries recorded in this period.
+                      </td>
+                    </tr>
+                  ) : (
+                    activeInspectedPresetCard.entries.map(ent => (
+                      <tr key={ent.id}>
+                        <td style={{ whiteSpace: 'nowrap' }}>{ent.expense_date}</td>
+                        <td>{ent.expense_for || '-'}</td>
+                        <td style={{ textAlign: 'right', fontWeight: '700' }}>
+                          {(ent.resolved_qty || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })} {ent.unit || activeInspectedPresetCard.unit}
+                        </td>
+                        <td style={{ textAlign: 'right', fontWeight: '800' }}>₹{(parseFloat(ent.amount) || 0).toFixed(2)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap', borderTop: '1px solid var(--border-color)', paddingTop: '12px' }}>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setFilterPrefixType(`PRESET:${activeInspectedPresetCard.id}`);
+                  setInspectedDashboardCard(null);
+                }}
+              >
+                Filter Log Table
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ background: '#0d9488', borderColor: '#0d9488' }}
+                onClick={() => {
+                  handleSelectPreset(activeInspectedPresetCard.id);
+                  setActiveSubTab('entry');
+                  setInspectedDashboardCard(null);
+                }}
+              >
+                + Log {activeInspectedPresetCard.title}
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={() => setInspectedDashboardCard(null)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL 7: NON-PREFIX EXPENDITURE BREAKDOWN MODAL                           */}
+      {/* ========================================================================= */}
+      {inspectedDashboardCard?.kind === 'non_prefix' && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          background: 'rgba(0, 0, 0, 0.6)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 1000,
+          backdropFilter: 'blur(3px)'
+        }}>
+          <div style={{
+            background: 'var(--bg-primary)',
+            color: 'var(--text-primary)',
+            borderRadius: '14px',
+            width: '92%',
+            maxWidth: '640px',
+            maxHeight: '90vh',
+            padding: '24px',
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+            border: '1px solid var(--border-color)',
+            overflowY: 'auto'
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid var(--border-color)', paddingBottom: '12px', marginBottom: '14px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: '800' }}>🧾 Non-Prefix Expenditures</h3>
+                <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                  Total Spend Happened: <strong style={{ color: '#b45309' }}>₹{dashboardData.nonPrefixSummary.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</strong>
+                  {' • '}
+                  {dashboardData.nonPrefixSummary.entryCount} entries
+                </div>
+              </div>
+              <button type="button" className="btn btn-secondary" onClick={() => setInspectedDashboardCard(null)} style={{ padding: '4px 10px' }}>×</button>
+            </div>
+
+            {dashboardData.nonPrefixSummary.categoryBreakdown.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '24px', color: 'var(--text-muted)' }}>
+                No non-prefix expenditures recorded in this period.
+              </div>
+            ) : (
+              <>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: '8px', marginBottom: '14px' }}>
+                  {dashboardData.nonPrefixSummary.categoryBreakdown.map(cat => (
+                    <div key={cat.category} style={{ background: 'var(--bg-secondary)', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                      <div style={{ fontSize: '0.74rem', fontWeight: '700', color: 'var(--text-secondary)' }}>{cat.category}</div>
+                      <div style={{ fontSize: '1rem', fontWeight: '800', color: '#b45309', marginTop: '2px' }}>
+                        ₹{cat.totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+                      </div>
+                      <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{cat.entryCount} entries</div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="table-wrapper" style={{ margin: 0, marginBottom: '16px' }}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Item</th>
+                        <th>Category / Asset</th>
+                        <th style={{ textAlign: 'right' }}>Amount (₹)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {dashboardData.nonPrefixSummary.entries.slice(0, 25).map(ent => (
+                        <tr key={ent.id}>
+                          <td style={{ whiteSpace: 'nowrap' }}>{ent.expense_date}</td>
+                          <td><strong>{ent.item_name}</strong></td>
+                          <td style={{ fontSize: '0.78rem' }}>{ent.category} • {ent.expense_for}</td>
+                          <td style={{ textAlign: 'right', fontWeight: '800' }}>₹{(parseFloat(ent.amount) || 0).toFixed(2)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', borderTop: '1px solid var(--border-color)', paddingTop: '12px' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ background: '#d97706', borderColor: '#d97706' }}
+                onClick={() => {
+                  setFilterPrefixType('NON_PREFIX');
+                  setInspectedDashboardCard(null);
+                }}
+              >
+                Filter Non-Prefix in Log
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={() => setInspectedDashboardCard(null)}>
+                Close
               </button>
             </div>
           </div>

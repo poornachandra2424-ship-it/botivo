@@ -43,8 +43,8 @@ import {
   Cloud
 } from 'lucide-react';
 
-const APP_VERSION = 'v2.4';
-const APP_BUILD = '2026-12-18-1600';
+const APP_VERSION = 'v2.5';
+const APP_BUILD = '2026-12-18-1700';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
