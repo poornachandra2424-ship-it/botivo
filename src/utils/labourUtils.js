@@ -1,5 +1,17 @@
 // src/utils/labourUtils.js
-// Helpers for per-punch production wage calculation and per-employee conditional payments
+// Helpers for 6-day weekly prorating, per-punch team wages, and conditional payments
+
+/**
+ * Computes weekly fixed wage prorated against a 6-day working week (Sunday holiday).
+ * 6 days = full agreed weekly salary; 5 days = (salary / 6) * 5.
+ */
+export function computeWeeklyFixedWage(weeklySalary, daysWorked = 6, standardDays = 6) {
+  const sal = parseFloat(weeklySalary) || 0;
+  const days = parseFloat(daysWorked);
+  if (isNaN(days) || days <= 0) return 0;
+  if (Math.abs(days - standardDays) < 0.0001) return Math.round(sal * 100) / 100;
+  return Math.round((sal / standardDays) * days * 100) / 100;
+}
 
 /**
  * Computes total production punches from DailyProduction logs within [startDate, endDate].
@@ -48,10 +60,11 @@ export function resolveCheckedConditionals(conditionalPayments = [], selectionMa
     const sel = selectionMap[cond.id];
     if (sel && sel.checked) {
       const amt = parseFloat(sel.amount !== undefined ? sel.amount : cond.amount) || 0;
-      if (amt >= 0) {
+      const label = String(sel.label !== undefined ? sel.label : cond.label || '').trim();
+      if (amt >= 0 && label) {
         checkedItems.push({
           id: cond.id,
-          label: cond.label,
+          label,
           amount: amt
         });
         total += amt;
@@ -60,4 +73,57 @@ export function resolveCheckedConditionals(conditionalPayments = [], selectionMa
   }
 
   return { checkedItems, total };
+}
+
+/**
+ * Identifies Punch Team members and computes live Punch Team status & cycle pay.
+ * Supports two modes:
+ *  - 'per_punch': entire team wage = cycle punches * rate_per_punch (settled via Masthry)
+ *  - 'fixed': each team member's fixed weekly wage summed (all payments & advances via Masthry)
+ */
+export function computePunchTeamSummary({
+  workers = [],
+  punchTeamConfig = null,
+  dailyProductions = [],
+  advances = [],
+  cycle = null
+}) {
+  const members = (workers || []).filter(
+    w => w.is_punch_team === true || (w.role || '').toLowerCase().includes('punch')
+  );
+  const masthry = members.find(w => w.is_masthry) || members[0] || null;
+  const teamMode = punchTeamConfig?.team_mode || (masthry?.pay_type === 'per_punch' ? 'per_punch' : 'fixed');
+  const ratePerPunch = parseFloat(punchTeamConfig?.rate_per_punch ?? (masthry?.pay_type === 'per_punch' ? masthry.base_salary : 0)) || 0;
+  const mouldFilter = punchTeamConfig?.punch_mould_id || masthry?.punch_mould_id || 'ALL';
+
+  const punchStats = computeCyclePunches(
+    dailyProductions,
+    cycle?.start || cycle?.periodStart || '',
+    cycle?.end || cycle?.periodEnd || '',
+    mouldFilter
+  );
+
+  const perPunchWage = Math.round(punchStats.totalPunches * ratePerPunch * 100) / 100;
+  const fixedTeamTotal = members.reduce((sum, m) => sum + (parseFloat(m.base_salary) || 0), 0);
+
+  const masthryAdvanceBalance = masthry ? (parseFloat(masthry.advance_balance) || 0) : 0;
+  const masthryPendingKharcha = masthry
+    ? (advances || [])
+        .filter(a => a.worker_id === masthry.id && a.type === 'mid_cycle' && a.status === 'pending')
+        .reduce((sum, a) => sum + (parseFloat(a.amount) || 0), 0)
+    : 0;
+
+  return {
+    members,
+    masthry,
+    teamMode,
+    ratePerPunch,
+    mouldFilter,
+    punchStats,
+    perPunchWage,
+    fixedTeamTotal,
+    calculatedBaseWage: teamMode === 'per_punch' ? perPunchWage : fixedTeamTotal,
+    masthryAdvanceBalance,
+    masthryPendingKharcha
+  };
 }

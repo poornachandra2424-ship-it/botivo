@@ -2,7 +2,12 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { dbAdapter } from '../db/dbAdapter';
 import ExcelJS from 'exceljs';
 import { compareNewestFirst } from '../utils/sortUtils';
-import { computeCyclePunches, resolveCheckedConditionals } from '../utils/labourUtils';
+import {
+  computeWeeklyFixedWage,
+  computeCyclePunches,
+  resolveCheckedConditionals,
+  computePunchTeamSummary
+} from '../utils/labourUtils';
 import { 
   Users, 
   UserPlus, 
@@ -177,10 +182,16 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
   const [paymentDate, setPaymentDate] = useState(getTodayString());
   const [daysWorked, setDaysWorked] = useState('6');
   const [punchesWorked, setPunchesWorked] = useState('0');
+  const [teamPunchRate, setTeamPunchRate] = useState('0');
+  const [teamMemberDays, setTeamMemberDays] = useState({});
   const [baseAmount, setBaseAmount] = useState('');
   const [otherBonus, setOtherBonus] = useState('');
   const [bonusNote, setBonusNote] = useState('');
   const [selectedConditionals, setSelectedConditionals] = useState({});
+  const [adhocAdditions, setAdhocAdditions] = useState([]);
+  const [adhocLabel, setAdhocLabel] = useState('');
+  const [adhocAmount, setAdhocAmount] = useState('');
+  const [saveAdhocAsDefault, setSaveAdhocAsDefault] = useState(false);
   const [midCycleDeduction, setMidCycleDeduction] = useState('0');
   const [midCycleCashList, setMidCycleCashList] = useState([]);
   const [advanceRecovery, setAdvanceRecovery] = useState('0');
@@ -217,7 +228,19 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
     advance_balance: '0',
     notes: '',
     status: 'active',
+    is_punch_team: false,
+    is_masthry: false,
     conditional_payments: []
+  });
+
+  // Top-card inspection & Punch Team config modal state
+  const [inspectedWorker, setInspectedWorker] = useState(null);
+  const [showPunchTeamModal, setShowPunchTeamModal] = useState(false);
+  const [punchTeamForm, setPunchTeamForm] = useState({
+    team_mode: 'per_punch',
+    rate_per_punch: '',
+    punch_mould_id: 'ALL',
+    weekly_payout_day: 'Sunday'
   });
 
   // Override clearance flag if owner wants to pay extra
@@ -279,6 +302,15 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
     }
   };
 
+  // Visible roles exclude internal Punch Team configuration row
+  const visibleRoles = useMemo(() => {
+    return (roles || []).filter(r => r.id !== '__punch_team_config__' && r.role_name !== '__PUNCH_TEAM_CONFIG__');
+  }, [roles]);
+
+  const punchTeamConfig = useMemo(() => {
+    return (roles || []).find(r => r.id === '__punch_team_config__' || r.role_name === '__PUNCH_TEAM_CONFIG__') || null;
+  }, [roles]);
+
   // Get active selected worker object
   const selectedWorker = useMemo(() => {
     return workers.find(w => w.id === selectedWorkerId) || null;
@@ -289,12 +321,59 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
     return checkWorkerClearance(selectedWorker, settlements);
   }, [selectedWorker, settlements]);
 
+  // Live Punch Team summary for top card + settlement orchestration
+  const punchTeamCycle = useMemo(() => {
+    const firstMember = workers.find(w => w.is_masthry && (w.is_punch_team || (w.role || '').toLowerCase().includes('punch')))
+      || workers.find(w => w.is_punch_team || (w.role || '').toLowerCase().includes('punch'));
+    const refWorker = firstMember || {
+      pay_frequency: 'weekly',
+      weekly_payout_day: punchTeamConfig?.weekly_payout_day || 'Sunday'
+    };
+    return getWorkerCurrentCycle(refWorker);
+  }, [workers, punchTeamConfig]);
+
+  const punchTeamSummary = useMemo(() => {
+    return computePunchTeamSummary({
+      workers,
+      punchTeamConfig,
+      dailyProductions,
+      advances,
+      cycle: punchTeamCycle
+    });
+  }, [workers, punchTeamConfig, dailyProductions, advances, punchTeamCycle]);
+
+  const punchTeamClearance = useMemo(() => {
+    if (!punchTeamSummary.masthry) return { isCleared: false, cycle: punchTeamCycle };
+    return checkWorkerClearance(punchTeamSummary.masthry, settlements);
+  }, [punchTeamSummary.masthry, settlements, punchTeamCycle]);
+
+  const nonPunchTeamWorkers = useMemo(() => {
+    return (workers || []).filter(
+      w => w.status !== 'inactive' && !w.is_punch_team && !(w.role || '').toLowerCase().includes('punch')
+    );
+  }, [workers]);
+
+  const isSettlingPunchTeam = useMemo(() => {
+    return !!(
+      selectedWorker &&
+      punchTeamSummary.masthry &&
+      selectedWorker.id === punchTeamSummary.masthry.id &&
+      punchTeamSummary.members.length > 0
+    );
+  }, [selectedWorker, punchTeamSummary]);
+
   // When worker changes in settlement tab, automatically set dates, conditional checkboxes, & mid-cycle cash
   useEffect(() => {
     if (!selectedWorker) {
       setBaseAmount('');
       setPunchesWorked('0');
+      setTeamPunchRate('0');
+      setTeamMemberDays({});
+      setDaysWorked('6');
       setSelectedConditionals({});
+      setAdhocAdditions([]);
+      setAdhocLabel('');
+      setAdhocAmount('');
       setMidCycleDeduction('0');
       setMidCycleCashList([]);
       setAdvanceRecovery('0');
@@ -316,25 +395,60 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
     (selectedWorker.conditional_payments || []).forEach(c => {
       initConds[c.id] = {
         checked: false,
+        label: c.label || '',
         amount: c.amount !== undefined ? String(c.amount) : '0'
       };
     });
     setSelectedConditionals(initConds);
+    setAdhocAdditions([]);
+
+    const teamMasthryActive = punchTeamSummary.masthry && selectedWorker.id === punchTeamSummary.masthry.id && punchTeamSummary.members.length > 0;
+
+    // Initialize per-member 6-day attendance map if Punch Team is in fixed mode
+    if (teamMasthryActive && punchTeamSummary.teamMode === 'fixed') {
+      const daysInit = {};
+      punchTeamSummary.members.forEach(m => {
+        daysInit[m.id] = '6';
+      });
+      setTeamMemberDays(daysInit);
+    } else {
+      setTeamMemberDays({});
+    }
+
+    setDaysWorked('6');
 
     // If already cleared for this week / cycle, show ZERO payment due!
     if (clearance.isCleared && !isManualOverride) {
       setBaseAmount('0');
       setPunchesWorked('0');
+    } else if (teamMasthryActive) {
+      if (punchTeamSummary.teamMode === 'per_punch') {
+        const punchStats = computeCyclePunches(dailyProductions, cycleStart, cycleEnd, punchTeamSummary.mouldFilter || 'ALL');
+        const rate = punchTeamSummary.ratePerPunch;
+        setPunchesWorked(String(punchStats.totalPunches));
+        setTeamPunchRate(String(rate));
+        setBaseAmount((punchStats.totalPunches * rate).toFixed(2));
+      } else {
+        const teamSum = punchTeamSummary.members.reduce(
+          (sum, m) => sum + computeWeeklyFixedWage(m.base_salary, 6),
+          0
+        );
+        setBaseAmount(teamSum.toFixed(2));
+      }
     } else {
       if (selectedWorker.pay_type === 'daily') {
-        const days = parseFloat(daysWorked) || 6;
+        const days = 6;
         const rate = parseFloat(selectedWorker.base_salary) || 0;
         setBaseAmount(String(days * rate));
       } else if (selectedWorker.pay_type === 'per_punch') {
         const punchStats = computeCyclePunches(dailyProductions, cycleStart, cycleEnd, selectedWorker.punch_mould_id || 'ALL');
         const rate = parseFloat(selectedWorker.base_salary) || 0;
         setPunchesWorked(String(punchStats.totalPunches));
+        setTeamPunchRate(String(rate));
         setBaseAmount((punchStats.totalPunches * rate).toFixed(2));
+      } else if (selectedWorker.pay_frequency === 'weekly') {
+        // Weekly fixed pay defaults to full 6-day week (Sunday holiday)
+        setBaseAmount(String(computeWeeklyFixedWage(selectedWorker.base_salary, 6)));
       } else {
         setBaseAmount(String(selectedWorker.base_salary || '0'));
       }
@@ -354,49 +468,105 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
     setAdvanceRecovery('0');
   }, [selectedWorker, advances, settlements, isManualOverride]);
 
-  // Live punch summary when period dates change for a per_punch employee
+  // Live punch summary when period dates change for a per_punch employee or Punch Team
   const activeCyclePunchSummary = useMemo(() => {
-    if (!selectedWorker || selectedWorker.pay_type !== 'per_punch') {
-      return { totalPunches: 0, totalBlocks: 0, breakdown: [] };
+    if (!selectedWorker) return { totalPunches: 0, totalBlocks: 0, breakdown: [] };
+    if (isSettlingPunchTeam && punchTeamSummary.teamMode === 'per_punch') {
+      return computeCyclePunches(dailyProductions, periodStart, periodEnd, punchTeamSummary.mouldFilter || 'ALL');
     }
-    return computeCyclePunches(dailyProductions, periodStart, periodEnd, selectedWorker.punch_mould_id || 'ALL');
-  }, [selectedWorker, dailyProductions, periodStart, periodEnd]);
+    if (selectedWorker.pay_type === 'per_punch') {
+      return computeCyclePunches(dailyProductions, periodStart, periodEnd, selectedWorker.punch_mould_id || 'ALL');
+    }
+    return { totalPunches: 0, totalBlocks: 0, breakdown: [] };
+  }, [selectedWorker, isSettlingPunchTeam, punchTeamSummary.teamMode, punchTeamSummary.mouldFilter, dailyProductions, periodStart, periodEnd]);
 
   useEffect(() => {
-    if (!selectedWorker || selectedWorker.pay_type !== 'per_punch') return;
+    if (!selectedWorker) return;
     if (activeWorkerClearance.isCleared && !isManualOverride) return;
-    const rate = parseFloat(selectedWorker.base_salary) || 0;
-    setPunchesWorked(String(activeCyclePunchSummary.totalPunches));
-    setBaseAmount((activeCyclePunchSummary.totalPunches * rate).toFixed(2));
-  }, [activeCyclePunchSummary, selectedWorker, activeWorkerClearance.isCleared, isManualOverride]);
+    const isPerPunchTarget = (isSettlingPunchTeam && punchTeamSummary.teamMode === 'per_punch') || (!isSettlingPunchTeam && selectedWorker.pay_type === 'per_punch');
+    if (!isPerPunchTarget) return;
 
-  // Handle days worked change if daily wage
+    const rate = isSettlingPunchTeam ? punchTeamSummary.ratePerPunch : (parseFloat(selectedWorker.base_salary) || 0);
+    setPunchesWorked(String(activeCyclePunchSummary.totalPunches));
+    setTeamPunchRate(String(rate));
+    setBaseAmount((activeCyclePunchSummary.totalPunches * rate).toFixed(2));
+  }, [activeCyclePunchSummary, selectedWorker, isSettlingPunchTeam, punchTeamSummary.teamMode, punchTeamSummary.ratePerPunch, activeWorkerClearance.isCleared, isManualOverride]);
+
+  // Handle days worked change (both Daily Wage and 6-Day Weekly Fixed Pay)
   const handleDaysWorkedChange = (newDays) => {
     setDaysWorked(newDays);
-    if (selectedWorker && selectedWorker.pay_type === 'daily') {
-      const days = parseFloat(newDays) || 0;
+    if (!selectedWorker) return;
+    const days = parseFloat(newDays) || 0;
+    if (selectedWorker.pay_type === 'daily') {
       const rate = parseFloat(selectedWorker.base_salary) || 0;
-      setBaseAmount(String(days * rate));
+      setBaseAmount((days * rate).toFixed(2));
+    } else if (selectedWorker.pay_type === 'fixed' && selectedWorker.pay_frequency === 'weekly') {
+      setBaseAmount(String(computeWeeklyFixedWage(selectedWorker.base_salary, days)));
     }
   };
 
-  // Handle punches worked change if per_punch wage
+  // Handle punches worked or rate per punch change on the spot
   const handlePunchesWorkedChange = (newPunches) => {
     setPunchesWorked(newPunches);
-    if (selectedWorker && selectedWorker.pay_type === 'per_punch') {
-      const pCount = parseFloat(newPunches) || 0;
-      const rate = parseFloat(selectedWorker.base_salary) || 0;
-      setBaseAmount((pCount * rate).toFixed(2));
-    }
+    const pCount = parseFloat(newPunches) || 0;
+    const rate = parseFloat(teamPunchRate || selectedWorker?.base_salary) || 0;
+    setBaseAmount((pCount * rate).toFixed(2));
   };
 
-  // Conditional payments resolution (only active if worker has conditional items registered)
+  const handleTeamPunchRateChange = (newRate) => {
+    setTeamPunchRate(newRate);
+    const pCount = parseFloat(punchesWorked) || 0;
+    const rate = parseFloat(newRate) || 0;
+    setBaseAmount((pCount * rate).toFixed(2));
+  };
+
+  // Handle per-member days worked change for Fixed-Mode Punch Team
+  const handleTeamMemberDaysChange = (memberId, newDays) => {
+    const nextMap = { ...teamMemberDays, [memberId]: newDays };
+    setTeamMemberDays(nextMap);
+    const total = punchTeamSummary.members.reduce((sum, m) => {
+      const d = nextMap[m.id] !== undefined ? nextMap[m.id] : 6;
+      return sum + computeWeeklyFixedWage(m.base_salary, d);
+    }, 0);
+    setBaseAmount(total.toFixed(2));
+  };
+
+  // Add an on-the-spot bonus / maintenance charge row inside settlement screen
+  const handleAddAdhocCharge = () => {
+    const cleanLabel = adhocLabel.trim();
+    const amt = parseFloat(adhocAmount);
+    if (!cleanLabel) {
+      onNotify?.("Enter a description (e.g. Weekly Maintenance, Bonus, Die Change)", "warning");
+      return;
+    }
+    if (isNaN(amt) || amt < 0) {
+      onNotify?.("Enter a valid ₹ amount", "warning");
+      return;
+    }
+    setAdhocAdditions(prev => [
+      ...prev,
+      { id: `adhoc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, label: cleanLabel, amount: amt, saveDefault: saveAdhocAsDefault }
+    ]);
+    setAdhocLabel('');
+    setAdhocAmount('');
+    setSaveAdhocAsDefault(false);
+  };
+
+  // Conditional payments + on-spot adhoc items resolution
   const { checkedItems: checkedConditionalItems, total: conditionalTotalCalc } = useMemo(() => {
     return resolveCheckedConditionals(selectedWorker?.conditional_payments || [], selectedConditionals);
   }, [selectedWorker, selectedConditionals]);
 
+  const adhocTotalCalc = useMemo(() => {
+    return adhocAdditions.reduce((sum, a) => sum + (parseFloat(a.amount) || 0), 0);
+  }, [adhocAdditions]);
+
+  const allExtraAdditions = useMemo(() => {
+    return [...checkedConditionalItems, ...adhocAdditions];
+  }, [checkedConditionalItems, adhocAdditions]);
+
   // Calculations for settlement
-  const grossPayCalc = (parseFloat(baseAmount) || 0) + conditionalTotalCalc + (parseFloat(otherBonus) || 0);
+  const grossPayCalc = (parseFloat(baseAmount) || 0) + conditionalTotalCalc + adhocTotalCalc + (parseFloat(otherBonus) || 0);
   const totalDeductionsCalc = (parseFloat(midCycleDeduction) || 0) + (parseFloat(advanceRecovery) || 0);
   const netPayableCalc = Math.max(0, grossPayCalc - totalDeductionsCalc);
 
@@ -434,23 +604,36 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
       const nextSeq = String(todaySlips.length + 1).padStart(2, '0');
       const slipId = `${datePrefix}${nextSeq}`;
 
+      const effectivePayType = isSettlingPunchTeam ? punchTeamSummary.teamMode : selectedWorker.pay_type;
       const settlementRecord = {
         id: dbAdapter.generateId ? dbAdapter.generateId() : `set_${Date.now()}`,
         slip_id: slipId,
         worker_id: selectedWorker.id,
         worker_name: selectedWorker.name,
-        role: selectedWorker.role,
+        role: isSettlingPunchTeam ? `Punch Team (Masthry: ${selectedWorker.name})` : selectedWorker.role,
         pay_frequency: selectedWorker.pay_frequency,
-        pay_type: selectedWorker.pay_type,
+        pay_type: effectivePayType,
+        is_punch_team_settlement: isSettlingPunchTeam,
+        team_members_snapshot: isSettlingPunchTeam
+          ? punchTeamSummary.members.map(m => ({
+              id: m.id,
+              name: m.name,
+              is_masthry: !!m.is_masthry,
+              base_salary: m.base_salary,
+              days_worked: punchTeamSummary.teamMode === 'fixed' ? (parseFloat(teamMemberDays[m.id] ?? 6) || 0) : 0
+            }))
+          : [],
         period_start: periodStart,
         period_end: periodEnd,
         payment_date: paymentDate,
-        days_worked: selectedWorker.pay_type === 'daily' ? (parseFloat(daysWorked) || 0) : 0,
-        punches_worked: selectedWorker.pay_type === 'per_punch' ? (parseFloat(punchesWorked) || 0) : 0,
-        punch_rate: selectedWorker.pay_type === 'per_punch' ? (parseFloat(selectedWorker.base_salary) || 0) : 0,
+        days_worked: (effectivePayType === 'daily' || (effectivePayType === 'fixed' && selectedWorker.pay_frequency === 'weekly' && !isSettlingPunchTeam))
+          ? (parseFloat(daysWorked) || 0)
+          : 0,
+        punches_worked: effectivePayType === 'per_punch' ? (parseFloat(punchesWorked) || 0) : 0,
+        punch_rate: effectivePayType === 'per_punch' ? (parseFloat(teamPunchRate || selectedWorker.base_salary) || 0) : 0,
         base_amount: parseFloat(baseAmount) || 0,
-        conditional_additions: checkedConditionalItems,
-        conditional_total: conditionalTotalCalc,
+        conditional_additions: allExtraAdditions,
+        conditional_total: conditionalTotalCalc + adhocTotalCalc,
         other_bonus: parseFloat(otherBonus) || 0,
         bonus_note: bonusNote || '',
         gross_amount: grossPayCalc,
@@ -478,10 +661,17 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
         }
       }
 
-      // 3. Update worker's remaining advance balance
+      // 3. Update worker's remaining advance balance (+ optionally save any new ad-hoc default charges)
+      const defaultsToPersist = adhocAdditions
+        .filter(a => a.saveDefault)
+        .map(a => ({ id: `cond_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, label: a.label, amount: a.amount }));
+      const existingConditionals = Array.isArray(selectedWorker.conditional_payments) ? selectedWorker.conditional_payments : [];
       const updatedWorker = {
         ...selectedWorker,
-        advance_balance: remainingAdvanceCalc
+        advance_balance: remainingAdvanceCalc,
+        conditional_payments: defaultsToPersist.length > 0
+          ? [...existingConditionals, ...defaultsToPersist]
+          : existingConditionals
       };
       await dbAdapter.query('Workers', 'update', updatedWorker);
 
@@ -498,6 +688,9 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
       setBonusNote('');
       setSettleNotes('');
       setAdvanceRecovery('0');
+      setAdhocAdditions([]);
+      setAdhocLabel('');
+      setAdhocAmount('');
       setSelectedConditionals(prev => {
         const next = {};
         Object.keys(prev || {}).forEach(k => {
@@ -623,6 +816,8 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
         advance_balance: wrk.advance_balance ? String(wrk.advance_balance) : '0',
         notes: wrk.notes || '',
         status: wrk.status || 'active',
+        is_punch_team: !!(wrk.is_punch_team || (wrk.role || '').toLowerCase().includes('punch')),
+        is_masthry: !!wrk.is_masthry,
         conditional_payments: Array.isArray(wrk.conditional_payments)
           ? wrk.conditional_payments.map(c => ({ id: c.id || `cond_${Date.now()}_${Math.random()}`, label: c.label || '', amount: String(c.amount ?? '') }))
           : []
@@ -631,7 +826,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
       setEditingWorkerId(null);
       setWorkerForm({
         name: '',
-        role: roles.length > 0 ? roles[0].role_name : '',
+        role: visibleRoles.length > 0 ? visibleRoles[0].role_name : '',
         custom_role: '',
         pay_frequency: 'weekly',
         weekly_payout_day: 'Sunday',
@@ -643,6 +838,8 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
         advance_balance: '0',
         notes: '',
         status: 'active',
+        is_punch_team: false,
+        is_masthry: false,
         conditional_payments: []
       });
     }
@@ -687,6 +884,17 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
         await dbAdapter.query('WorkerRoles', 'insert', newRoleObj);
       }
 
+      // If designating this worker as Masthry, clear is_masthry on other Punch Team members
+      const isTeamMember = !!workerForm.is_punch_team || finalRole.toLowerCase().includes('punch');
+      const isMasthryFlag = isTeamMember && !!workerForm.is_masthry;
+      if (isMasthryFlag) {
+        for (const ow of workers) {
+          if (ow.id !== editingWorkerId && ow.is_masthry) {
+            await dbAdapter.query('Workers', 'update', { ...ow, is_masthry: false });
+          }
+        }
+      }
+
       if (editingWorkerId) {
         const existing = workers.find(w => w.id === editingWorkerId);
         const updated = {
@@ -703,6 +911,8 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
           advance_balance: advBal,
           notes: workerForm.notes.trim(),
           status: workerForm.status,
+          is_punch_team: isTeamMember,
+          is_masthry: isMasthryFlag,
           conditional_payments: cleanedConditionals
         };
         await dbAdapter.query('Workers', 'update', updated);
@@ -722,6 +932,8 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
           advance_balance: advBal,
           notes: workerForm.notes.trim(),
           status: workerForm.status,
+          is_punch_team: isTeamMember,
+          is_masthry: isMasthryFlag,
           conditional_payments: cleanedConditionals,
           created_at: new Date().toISOString()
         };
@@ -735,6 +947,62 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
     } catch (err) {
       console.error("Error saving worker:", err);
       onNotify?.("Failed to save worker: " + err.message, "error");
+    }
+  };
+
+  // --- PUNCH TEAM CONFIG & LEADER HANDLERS ---
+  const handleOpenPunchTeamModal = () => {
+    setPunchTeamForm({
+      team_mode: punchTeamSummary.teamMode || 'per_punch',
+      rate_per_punch: String(punchTeamSummary.ratePerPunch || ''),
+      punch_mould_id: punchTeamSummary.mouldFilter || 'ALL',
+      weekly_payout_day: punchTeamConfig?.weekly_payout_day || punchTeamSummary.masthry?.weekly_payout_day || 'Sunday'
+    });
+    setShowPunchTeamModal(true);
+  };
+
+  const handleSavePunchTeamConfig = async (e) => {
+    e?.preventDefault();
+    try {
+      const payload = {
+        id: '__punch_team_config__',
+        role_name: '__PUNCH_TEAM_CONFIG__',
+        team_mode: punchTeamForm.team_mode,
+        rate_per_punch: parseFloat(punchTeamForm.rate_per_punch) || 0,
+        punch_mould_id: punchTeamForm.punch_mould_id || 'ALL',
+        weekly_payout_day: punchTeamForm.weekly_payout_day || 'Sunday',
+        updated_at: new Date().toISOString()
+      };
+      if (punchTeamConfig) {
+        await dbAdapter.query('WorkerRoles', 'update', { ...punchTeamConfig, ...payload });
+      } else {
+        await dbAdapter.query('WorkerRoles', 'insert', payload);
+      }
+      await loadAllData();
+      onNotify?.('Punch Team settings updated!', 'success');
+    } catch (err) {
+      console.error('Error saving Punch Team config:', err);
+      onNotify?.('Failed to update Punch Team settings', 'error');
+    }
+  };
+
+  const handleAssignMasthry = async (memberId) => {
+    try {
+      for (const m of punchTeamSummary.members) {
+        const shouldBeMasthry = m.id === memberId;
+        if (!!m.is_masthry !== shouldBeMasthry) {
+          await dbAdapter.query('Workers', 'update', {
+            ...m,
+            is_punch_team: true,
+            is_masthry: shouldBeMasthry
+          });
+        }
+      }
+      await loadAllData();
+      onNotify?.('Punch Team Masthry (Leader) updated!', 'success');
+    } catch (err) {
+      console.error('Error setting Masthry:', err);
+      onNotify?.('Failed to update Masthry', 'error');
     }
   };
 
@@ -1078,64 +1346,212 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
     <div className="card" style={{ padding: '24px', minHeight: '85vh' }}>
       
       {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '16px' }}>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <div style={{ 
-              background: 'linear-gradient(135deg, #4f46e5, #4338ca)', 
-              color: '#fff', 
-              padding: '10px', 
-              borderRadius: '12px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              boxShadow: '0 4px 12px rgba(79, 70, 229, 0.3)'
-            }}>
-              <Users size={24} />
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div style={{ 
+            background: 'linear-gradient(135deg, #4f46e5, #4338ca)', 
+            color: '#fff', 
+            padding: '10px', 
+            borderRadius: '12px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            boxShadow: '0 4px 12px rgba(79, 70, 229, 0.3)'
+          }}>
+            <Users size={24} />
+          </div>
+          <div>
+            <h2 style={{ margin: 0, fontSize: '1.4rem', fontWeight: '800', color: 'var(--text-primary)' }}>
+              Labour & Employee Payments
+            </h2>
+            <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+              Punch Team & Individual Staff Boxes — Click any box for full details, advances & quick settlement
             </div>
-            <div>
-              <h2 style={{ margin: 0, fontSize: '1.4rem', fontWeight: '800', color: 'var(--text-primary)' }}>
-                Labour & Employee Payments
-              </h2>
-              <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                Weekly & Monthly Payouts, Mid-Period Cash (Kharcha), Advance Loan Khata & Passbooks
+          </div>
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => handleOpenWorkerModal()}
+          style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '8px 14px', fontSize: '0.84rem', fontWeight: '700' }}
+        >
+          <UserPlus size={16} /> Add Worker / Staff
+        </button>
+      </div>
+
+      {/* Top Interactive Team & Employee Cards (Punch Team first, then individual staff boxes) */}
+      <div style={{
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fill, minmax(235px, 1fr))',
+        gap: '12px',
+        marginBottom: '20px'
+      }}>
+        {/* FIRST BOX: PUNCH TEAM OVERVIEW */}
+        <div
+          onClick={handleOpenPunchTeamModal}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleOpenPunchTeamModal(); }}
+          style={{
+            background: 'linear-gradient(135deg, rgba(79, 70, 229, 0.08), rgba(2, 132, 199, 0.08))',
+            border: '2px solid rgba(79, 70, 229, 0.45)',
+            borderRadius: '12px',
+            padding: '12px 14px',
+            cursor: 'pointer',
+            transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'space-between',
+            gap: '8px'
+          }}
+        >
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+              <span style={{ fontWeight: '800', fontSize: '0.96rem', color: 'var(--text-primary)' }}>
+                🔨 Punch Team
+              </span>
+              <span style={{
+                fontSize: '0.68rem',
+                fontWeight: '800',
+                padding: '2px 7px',
+                borderRadius: '6px',
+                background: punchTeamSummary.teamMode === 'per_punch' ? '#e0f2fe' : '#ede9fe',
+                color: punchTeamSummary.teamMode === 'per_punch' ? '#0369a1' : '#5b21b6'
+              }}>
+                {punchTeamSummary.teamMode === 'per_punch' ? 'PER-PUNCH' : 'FIXED'}
+              </span>
+            </div>
+
+            <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', marginBottom: '6px' }}>
+              Masthry: <strong style={{ color: 'var(--text-primary)' }}>{punchTeamSummary.masthry ? punchTeamSummary.masthry.name : 'Not Assigned'}</strong>
+              {punchTeamSummary.masthryAdvanceBalance > 0 && (
+                <span style={{ color: '#dc2626', fontWeight: '700', marginLeft: '6px' }}>
+                  (Adv: ₹{punchTeamSummary.masthryAdvanceBalance.toLocaleString('en-IN')})
+                </span>
+              )}
+            </div>
+
+            {punchTeamSummary.teamMode === 'per_punch' ? (
+              <div style={{ fontSize: '0.82rem', fontWeight: '700', color: '#0369a1', marginBottom: '6px' }}>
+                {punchTeamSummary.punchStats.totalPunches.toLocaleString('en-IN')} punches × ₹{punchTeamSummary.ratePerPunch} ={' '}
+                <span style={{ fontSize: '0.95rem', fontWeight: '900' }}>
+                  ₹{punchTeamSummary.perPunchWage.toLocaleString('en-IN')}
+                </span>
+              </div>
+            ) : (
+              <div style={{ fontSize: '0.76rem', color: 'var(--text-primary)', marginBottom: '6px' }}>
+                <div style={{ fontWeight: '800', color: '#4338ca', marginBottom: '2px' }}>
+                  Weekly Fixed Total: ₹{punchTeamSummary.fixedTeamTotal.toLocaleString('en-IN')}
+                </div>
+                {punchTeamSummary.members.slice(0, 4).map(m => (
+                  <div key={m.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+                    <span>{m.name}{m.is_masthry ? ' ★' : ''}</span>
+                    <strong>₹{(parseFloat(m.base_salary) || 0).toLocaleString('en-IN')}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* All Punch Team member names displayed inside box */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '4px' }}>
+              {punchTeamSummary.members.length === 0 ? (
+                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                  No members marked — click to configure
+                </span>
+              ) : (
+                punchTeamSummary.members.map(m => (
+                  <span
+                    key={m.id}
+                    style={{
+                      fontSize: '0.7rem',
+                      padding: '2px 7px',
+                      borderRadius: '10px',
+                      background: m.is_masthry ? '#4f46e5' : 'var(--bg-primary)',
+                      color: m.is_masthry ? '#fff' : 'var(--text-primary)',
+                      border: m.is_masthry ? '1px solid #4f46e5' : '1px solid var(--border-color)',
+                      fontWeight: m.is_masthry ? '800' : '600'
+                    }}
+                  >
+                    {m.name}{m.is_masthry ? ' ★' : ''}
+                  </span>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', borderTop: '1px dashed rgba(79, 70, 229, 0.25)', paddingTop: '6px' }}>
+            <span style={{ fontWeight: '700', color: punchTeamClearance.isCleared ? '#16a34a' : '#d97706' }}>
+              {punchTeamClearance.isCleared ? '✅ Cycle Cleared' : `⚠️ Due (${punchTeamCycle?.payoutDueLabel || 'Weekly'})`}
+            </span>
+            <span style={{ color: '#4f46e5', fontWeight: '700' }}>Open Team →</span>
+          </div>
+        </div>
+
+        {/* SEPARATE BOX FOR EACH NON-PUNCH-TEAM EMPLOYEE */}
+        {nonPunchTeamWorkers.map(w => {
+          const cl = checkWorkerClearance(w, settlements);
+          const adv = parseFloat(w.advance_balance) || 0;
+          const unitLabel = w.pay_type === 'daily' ? '/day' : w.pay_type === 'per_punch' ? '/punch' : w.pay_frequency === 'weekly' ? '/wk' : '/mo';
+          return (
+            <div
+              key={w.id}
+              onClick={() => setInspectedWorker(w)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setInspectedWorker(w); }}
+              style={{
+                background: 'var(--bg-secondary)',
+                border: '1px solid var(--border-color)',
+                borderRadius: '12px',
+                padding: '12px 14px',
+                cursor: 'pointer',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+                gap: '6px'
+              }}
+            >
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '6px' }}>
+                  <div style={{ fontWeight: '800', fontSize: '0.92rem', color: 'var(--text-primary)' }}>
+                    {w.name}
+                  </div>
+                  <span style={{
+                    fontSize: '0.66rem',
+                    fontWeight: '700',
+                    padding: '2px 6px',
+                    borderRadius: '6px',
+                    background: w.pay_frequency === 'weekly' ? '#eef2ff' : '#ecfdf5',
+                    color: w.pay_frequency === 'weekly' ? '#4338ca' : '#047857',
+                    textTransform: 'uppercase',
+                    whiteSpace: 'nowrap'
+                  }}>
+                    {w.pay_frequency === 'weekly' ? (w.weekly_payout_day || 'Sun').slice(0, 3) : 'Monthly'}
+                  </span>
+                </div>
+                <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                  {w.role}
+                </div>
+                <div style={{ fontSize: '0.88rem', fontWeight: '800', color: 'var(--text-primary)', marginTop: '6px' }}>
+                  ₹{(parseFloat(w.base_salary) || 0).toLocaleString('en-IN')}
+                  <span style={{ fontSize: '0.72rem', fontWeight: '600', color: 'var(--text-secondary)' }}>{unitLabel}</span>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.72rem', borderTop: '1px solid var(--border-color)', paddingTop: '6px', gap: '6px' }}>
+                <span style={{ fontWeight: '700', color: cl.isCleared ? '#16a34a' : '#d97706' }}>
+                  {cl.isCleared ? '✅ Cleared' : '⚠️ Due'}
+                </span>
+                {adv > 0 ? (
+                  <span style={{ color: '#dc2626', fontWeight: '700' }}>Adv: ₹{adv.toLocaleString('en-IN')}</span>
+                ) : (
+                  <span style={{ color: 'var(--text-secondary)', fontWeight: '600' }}>Details →</span>
+                )}
               </div>
             </div>
-          </div>
-        </div>
-
-        {/* Top summary badges */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px', minWidth: 0 }}>
-          <div style={{ 
-            background: 'var(--bg-secondary)', 
-            padding: '8px 12px', 
-            borderRadius: '10px', 
-            border: '1px solid var(--border-color)',
-            textAlign: 'right'
-          }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: '600' }}>
-              Total Outstanding Advances
-            </div>
-            <div style={{ fontSize: '1.1rem', fontWeight: '800', color: '#dc2626' }}>
-              ₹{metrics.totalAdvanceOutstanding.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
-            </div>
-          </div>
-
-          <div style={{ 
-            background: 'var(--bg-secondary)', 
-            padding: '8px 12px', 
-            borderRadius: '10px', 
-            border: '1px solid var(--border-color)',
-            textAlign: 'right'
-          }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', textTransform: 'uppercase', fontWeight: '600' }}>
-              Active Workers
-            </div>
-            <div style={{ fontSize: '1.1rem', fontWeight: '800', color: '#4f46e5' }}>
-              {metrics.totalWorkers} <span style={{ fontSize: '0.72rem', fontWeight: '500', color: 'var(--text-secondary)' }}>({metrics.weeklyCount}W / {metrics.monthlyCount}M)</span>
-            </div>
-          </div>
-        </div>
+          );
+        })}
       </div>
 
       {/* Primary Sub-Navigation Tabs */}
@@ -1328,7 +1744,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                     : `⚠️ (Due: ${w.pay_frequency === 'weekly' ? `Every ${w.weekly_payout_day || 'Sunday'}` : (w.monthly_payout_date || 'Month End')})`;
                   return (
                     <option key={w.id} value={w.id}>
-                      {w.name} — {w.role} [{w.pay_frequency.toUpperCase()}] {statusTag} {w.advance_balance > 0 ? `[Adv: ₹${w.advance_balance}]` : ''}
+                      {w.is_masthry ? '★ ' : ''}{w.name} — {w.is_masthry ? 'Punch Team Masthry' : w.role} [{w.pay_frequency.toUpperCase()}] {statusTag} {w.advance_balance > 0 ? `[Adv: ₹${w.advance_balance}]` : ''}
                     </option>
                   );
                 })}
@@ -1574,38 +1990,63 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                   </div>
 
                   <div className="form-grid-2col" style={{ marginBottom: '14px' }}>
-                    {selectedWorker.pay_type === 'daily' && (
+                    {!isSettlingPunchTeam && (selectedWorker.pay_type === 'daily' || (selectedWorker.pay_type === 'fixed' && selectedWorker.pay_frequency === 'weekly')) && (
                       <div>
                         <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px' }}>
-                          Days Worked (in this period)
+                          {selectedWorker.pay_type === 'daily'
+                            ? 'Days Worked (in this period)'
+                            : 'Days Worked (6-day wk — Sun holiday)'}
                         </label>
                         <input 
                           type="number" 
                           step="0.5"
                           min="0"
+                          max={selectedWorker.pay_type === 'fixed' ? '7' : undefined}
                           className="input-field" 
                           value={daysWorked} 
                           onChange={(e) => handleDaysWorkedChange(e.target.value)} 
                           placeholder="e.g. 6"
                         />
+                        {selectedWorker.pay_type === 'fixed' && selectedWorker.pay_frequency === 'weekly' && (
+                          <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                            Daily rate: ₹{((parseFloat(selectedWorker.base_salary) || 0) / 6).toFixed(2)}/day × {daysWorked || 0} days
+                          </div>
+                        )}
                       </div>
                     )}
-                    {selectedWorker.pay_type === 'per_punch' && (
-                      <div>
-                        <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px' }}>
-                          Punches in Cycle (Rate: ₹{selectedWorker.base_salary || 0}/punch)
-                        </label>
-                        <input 
-                          type="number" 
-                          step="1"
-                          min="0"
-                          className="input-field" 
-                          value={punchesWorked} 
-                          onChange={(e) => handlePunchesWorkedChange(e.target.value)} 
-                          placeholder="Auto-summed from Daily Production"
-                          style={{ fontWeight: '700', color: '#0284c7' }}
-                        />
-                      </div>
+                    {((isSettlingPunchTeam && punchTeamSummary.teamMode === 'per_punch') || (!isSettlingPunchTeam && selectedWorker.pay_type === 'per_punch')) && (
+                      <>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px' }}>
+                            Punches in Cycle
+                          </label>
+                          <input 
+                            type="number" 
+                            step="1"
+                            min="0"
+                            className="input-field" 
+                            value={punchesWorked} 
+                            onChange={(e) => handlePunchesWorkedChange(e.target.value)} 
+                            placeholder="Auto-summed from Daily Production"
+                            style={{ fontWeight: '700', color: '#0284c7' }}
+                          />
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px' }}>
+                            Rate / Punch (₹) (Editable on spot)
+                          </label>
+                          <input 
+                            type="number" 
+                            step="0.01"
+                            min="0"
+                            className="input-field" 
+                            value={teamPunchRate} 
+                            onChange={(e) => handleTeamPunchRateChange(e.target.value)} 
+                            placeholder="₹ / punch"
+                            style={{ fontWeight: '700', color: '#4338ca' }}
+                          />
+                        </div>
+                      </>
                     )}
                     <div>
                       <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px' }}>
@@ -1624,7 +2065,54 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                     </div>
                   </div>
 
-                  {selectedWorker.pay_type === 'per_punch' && (
+                  {/* Punch Team Fixed-Mode Per-Member 6-Day Attendance Grid */}
+                  {isSettlingPunchTeam && punchTeamSummary.teamMode === 'fixed' && (
+                    <div style={{
+                      marginBottom: '14px',
+                      padding: '12px',
+                      borderRadius: '8px',
+                      background: 'rgba(79, 70, 229, 0.06)',
+                      border: '1px solid rgba(79, 70, 229, 0.25)'
+                    }}>
+                      <div style={{ fontSize: '0.8rem', fontWeight: '800', color: '#4338ca', marginBottom: '8px' }}>
+                        🔨 Punch Team Fixed Attendance (6-Day Week via Masthry: {selectedWorker.name})
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        {punchTeamSummary.members.map(m => {
+                          const d = teamMemberDays[m.id] !== undefined ? teamMemberDays[m.id] : 6;
+                          const calc = computeWeeklyFixedWage(m.base_salary, d);
+                          return (
+                            <div key={m.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '0.8rem', background: 'var(--bg-primary)', padding: '6px 10px', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
+                              <div style={{ flex: '1 1 140px' }}>
+                                <strong>{m.name}{m.is_masthry ? ' ★' : ''}</strong>
+                                <span style={{ color: 'var(--text-secondary)', marginLeft: '6px', fontSize: '0.74rem' }}>
+                                  (₹{m.base_salary}/wk)
+                                </span>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>Days:</span>
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  min="0"
+                                  max="7"
+                                  className="input-field"
+                                  value={d}
+                                  onChange={(e) => handleTeamMemberDaysChange(m.id, e.target.value)}
+                                  style={{ width: '64px', padding: '4px 6px', fontSize: '0.8rem', textAlign: 'center', fontWeight: '700' }}
+                                />
+                                <span style={{ minWidth: '72px', textAlign: 'right', fontWeight: '800', color: '#15803d' }}>
+                                  ₹{calc.toLocaleString('en-IN')}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {((isSettlingPunchTeam && punchTeamSummary.teamMode === 'per_punch') || (!isSettlingPunchTeam && selectedWorker.pay_type === 'per_punch')) && (
                     <div style={{
                       marginBottom: '14px',
                       padding: '10px 12px',
@@ -1637,6 +2125,11 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                       <div style={{ fontWeight: '700', color: '#0369a1', marginBottom: '4px' }}>
                         🔨 Auto-Pulled Daily Production Punches ({formatDisplayDate(periodStart)} to {formatDisplayDate(periodEnd)}): {activeCyclePunchSummary.totalPunches.toLocaleString('en-IN')} punches
                       </div>
+                      {isSettlingPunchTeam && punchTeamSummary.members.length > 0 && (
+                        <div style={{ marginBottom: '4px', color: '#4338ca', fontWeight: '600' }}>
+                          Team Members ({punchTeamSummary.members.length}): {punchTeamSummary.members.map(m => `${m.name}${m.is_masthry ? ' ★' : ''}`).join(', ')}
+                        </div>
+                      )}
                       {activeCyclePunchSummary.breakdown.length > 0 ? (
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', color: 'var(--text-secondary)' }}>
                           {activeCyclePunchSummary.breakdown.map(b => (
@@ -1653,7 +2146,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                     </div>
                   )}
 
-                  {/* Flexible Employee-Specific Conditional Payments (rendered ONLY if configured for this worker) */}
+                  {/* Flexible Employee-Specific Conditional Payments (editable label & amount on spot) */}
                   {Array.isArray(selectedWorker.conditional_payments) && selectedWorker.conditional_payments.length > 0 && (
                     <div style={{
                       borderTop: '1px dashed var(--border-color)',
@@ -1661,14 +2154,14 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                       marginTop: '14px'
                     }}>
                       <div style={{ fontSize: '0.82rem', fontWeight: '800', color: '#7c3aed', marginBottom: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
-                        <span>✅ Conditional Payments (Tick when applicable this payout)</span>
+                        <span>✅ Maintenance / Bonus Checkboxes (Editable On Spot)</span>
                         {conditionalTotalCalc > 0 && (
                           <span style={{ color: '#15803d' }}>+ ₹{conditionalTotalCalc.toLocaleString('en-IN')}</span>
                         )}
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         {selectedWorker.conditional_payments.map(cond => {
-                          const sel = selectedConditionals[cond.id] || { checked: false, amount: String(cond.amount ?? 0) };
+                          const sel = selectedConditionals[cond.id] || { checked: false, label: cond.label, amount: String(cond.amount ?? 0) };
                           return (
                             <div
                               key={cond.id}
@@ -1676,25 +2169,33 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                                 display: 'flex',
                                 alignItems: 'center',
                                 justifyContent: 'space-between',
-                                gap: '10px',
+                                gap: '8px',
                                 flexWrap: 'wrap',
-                                padding: '8px 12px',
+                                padding: '8px 10px',
                                 borderRadius: '8px',
                                 background: sel.checked ? 'rgba(124, 58, 237, 0.08)' : 'var(--bg-primary)',
                                 border: `1px solid ${sel.checked ? '#8b5cf6' : 'var(--border-color)'}`
                               }}
                             >
-                              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: '700', fontSize: '0.84rem', margin: 0, flex: '1 1 160px' }}>
-                                <input
-                                  type="checkbox"
-                                  checked={!!sel.checked}
-                                  onChange={(e) => setSelectedConditionals(prev => ({
-                                    ...prev,
-                                    [cond.id]: { ...sel, checked: e.target.checked }
-                                  }))}
-                                />
-                                <span>{cond.label}</span>
-                              </label>
+                              <input
+                                type="checkbox"
+                                checked={!!sel.checked}
+                                onChange={(e) => setSelectedConditionals(prev => ({
+                                  ...prev,
+                                  [cond.id]: { ...sel, checked: e.target.checked }
+                                }))}
+                                style={{ cursor: 'pointer' }}
+                              />
+                              <input
+                                type="text"
+                                className="input-field"
+                                value={sel.label !== undefined ? sel.label : cond.label}
+                                onChange={(e) => setSelectedConditionals(prev => ({
+                                  ...prev,
+                                  [cond.id]: { ...sel, label: e.target.value }
+                                }))}
+                                style={{ flex: '1 1 150px', padding: '4px 8px', fontSize: '0.82rem', fontWeight: '700' }}
+                              />
                               <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                                 <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>₹</span>
                                 <input
@@ -1707,7 +2208,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                                     ...prev,
                                     [cond.id]: { ...sel, amount: e.target.value }
                                   }))}
-                                  style={{ width: '100px', padding: '4px 8px', fontSize: '0.85rem', fontWeight: '700', textAlign: 'right' }}
+                                  style={{ width: '96px', padding: '4px 8px', fontSize: '0.85rem', fontWeight: '700', textAlign: 'right' }}
                                 />
                               </div>
                             </div>
@@ -1717,16 +2218,91 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                     </div>
                   )}
 
+                  {/* On-Spot Add Bonus / Maintenance Charge Row */}
+                  <div style={{
+                    borderTop: '1px dashed var(--border-color)',
+                    paddingTop: '14px',
+                    marginTop: '14px'
+                  }}>
+                    <div style={{ fontSize: '0.8rem', fontWeight: '800', color: 'var(--text-primary)', marginBottom: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span>+ Add Maintenance / Bonus Charge On Spot</span>
+                      {adhocTotalCalc > 0 && (
+                        <span style={{ color: '#15803d' }}>+ ₹{adhocTotalCalc.toLocaleString('en-IN')}</span>
+                      )}
+                    </div>
+
+                    {adhocAdditions.length > 0 && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '8px' }}>
+                        {adhocAdditions.map(item => (
+                          <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 10px', borderRadius: '6px', background: 'rgba(22, 163, 74, 0.08)', border: '1px solid rgba(22, 163, 74, 0.25)', fontSize: '0.8rem' }}>
+                            <span>
+                              <strong>{item.label}</strong>
+                              {item.saveDefault && <span style={{ marginLeft: '6px', fontSize: '0.68rem', color: '#4f46e5', fontWeight: '700' }}>(Saving as default)</span>}
+                            </span>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <strong style={{ color: '#15803d' }}>+ ₹{(parseFloat(item.amount) || 0).toLocaleString('en-IN')}</strong>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ padding: '2px 6px', fontSize: '0.72rem', color: '#dc2626' }}
+                                onClick={() => setAdhocAdditions(prev => prev.filter(a => a.id !== item.id))}
+                              >
+                                ×
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <input
+                        type="text"
+                        className="input-field"
+                        placeholder="e.g. Weekly Maintenance, Die Change, Bonus..."
+                        value={adhocLabel}
+                        onChange={(e) => setAdhocLabel(e.target.value)}
+                        style={{ flex: '2 1 160px', padding: '6px 10px', fontSize: '0.82rem' }}
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        className="input-field"
+                        placeholder="₹ Amount"
+                        value={adhocAmount}
+                        onChange={(e) => setAdhocAmount(e.target.value)}
+                        style={{ flex: '1 1 85px', padding: '6px 10px', fontSize: '0.82rem', fontWeight: '700' }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={handleAddAdhocCharge}
+                        style={{ padding: '6px 12px', fontSize: '0.8rem', fontWeight: '700', whiteSpace: 'nowrap' }}
+                      >
+                        + Add
+                      </button>
+                    </div>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={saveAdhocAsDefault}
+                        onChange={(e) => setSaveAdhocAsDefault(e.target.checked)}
+                      />
+                      Also save this item to employee&apos;s default conditions for future weeks
+                    </label>
+                  </div>
+
                   {/* Overtime / Bonus / Extra Allowance */}
                   <div style={{ 
                     borderTop: '1px dashed var(--border-color)', 
-                    paddingTop: '16px', 
-                    marginTop: '16px' 
+                    paddingTop: '14px', 
+                    marginTop: '14px' 
                   }}>
                     <div className="form-grid-2col" style={{ alignItems: 'center' }}>
                       <div>
                         <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '600', marginBottom: '6px' }}>
-                          Bonus / OT (₹)
+                          Extra Lumpsum Bonus / OT (₹)
                         </label>
                         <input 
                           type="number" 
@@ -2097,7 +2673,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                     <option value="">-- Choose Worker --</option>
                     {workers.filter(w => w.status === 'active').map(w => (
                       <option key={w.id} value={w.id}>
-                        {w.name} ({w.role}) - Current Advance: ₹{w.advance_balance}
+                        {w.is_masthry ? '★ ' : ''}{w.name} ({w.role}){w.is_masthry ? ' [Punch Team Masthry — Handles Team Advances]' : w.is_punch_team ? ' [Punch Team]' : ''} - Adv: ₹{w.advance_balance}
                       </option>
                     ))}
                   </select>
@@ -2852,7 +3428,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                   </button>
                 </div>
 
-                {roles.length > 0 ? (
+                {visibleRoles.length > 0 ? (
                   <div>
                     {!showInlineNewRole ? (
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: '8px' }}>
@@ -2870,7 +3446,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                           required
                         >
                           <option value="">-- Choose Role / Department --</option>
-                          {roles.map(r => (
+                          {visibleRoles.map(r => (
                             <option key={r.id || r.role_name} value={r.role_name}>
                               {r.role_name}
                             </option>
@@ -3052,6 +3628,46 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                   }
                   required 
                 />
+                {workerForm.pay_type === 'fixed' && workerForm.pay_frequency === 'weekly' && (parseFloat(workerForm.base_salary) || 0) > 0 && (
+                  <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                    6-day week (Sunday holiday): ₹{((parseFloat(workerForm.base_salary) || 0) / 6).toFixed(2)}/day if absent days deducted
+                  </div>
+                )}
+              </div>
+
+              {/* Punch Team & Masthry Settings */}
+              <div style={{
+                marginBottom: '16px',
+                padding: '12px',
+                borderRadius: '10px',
+                background: 'rgba(79, 70, 229, 0.06)',
+                border: '1px solid rgba(79, 70, 229, 0.25)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px'
+              }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.82rem', fontWeight: '700', margin: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={!!workerForm.is_punch_team}
+                    onChange={(e) => setWorkerForm(prev => ({
+                      ...prev,
+                      is_punch_team: e.target.checked,
+                      is_masthry: e.target.checked ? prev.is_masthry : false
+                    }))}
+                  />
+                  <span>Belongs to Punch Team (Production Crew)</span>
+                </label>
+                {workerForm.is_punch_team && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.8rem', fontWeight: '700', color: '#4338ca', marginLeft: '18px' }}>
+                    <input
+                      type="checkbox"
+                      checked={!!workerForm.is_masthry}
+                      onChange={(e) => setWorkerForm(prev => ({ ...prev, is_masthry: e.target.checked }))}
+                    />
+                    <span>★ Designate as Masthry (Team Leader — Handles Team Advances & Payouts)</span>
+                  </label>
+                )}
               </div>
 
               {/* Flexible Conditional Payments Section (optional per-employee checkboxes at settlement) */}
@@ -3431,6 +4047,11 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                       : previewSlip.days_worked > 0
                         ? `(${previewSlip.days_worked} days)`
                         : ''}
+                    {previewSlip.is_punch_team_settlement && Array.isArray(previewSlip.team_members_snapshot) && previewSlip.team_members_snapshot.length > 0 && (
+                      <div style={{ fontSize: '0.72rem', color: '#4b5563', marginTop: '3px' }}>
+                        Team: {previewSlip.team_members_snapshot.map(m => `${m.name}${m.days_worked ? ` (${m.days_worked}d)` : ''}`).join(', ')}
+                      </div>
+                    )}
                   </td>
                   <td style={{ textAlign: 'right', padding: '8px', fontWeight: '700' }}>
                     ₹{(previewSlip.base_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}
@@ -3654,10 +4275,10 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
             {/* List of registered roles */}
             <div style={{ flex: 1, overflowY: 'auto' }}>
               <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: '600', marginBottom: '8px', textTransform: 'uppercase' }}>
-                Registered Roles ({roles.length})
+                Registered Roles ({visibleRoles.length})
               </div>
 
-              {roles.length === 0 ? (
+              {visibleRoles.length === 0 ? (
                 <div style={{ textAlign: 'center', padding: '30px', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
                   No custom roles added yet. Type a role name above to create your first one.
                 </div>
@@ -3671,7 +4292,7 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {roles.map(r => {
+                    {visibleRoles.map(r => {
                       const staffCount = workers.filter(w => w.role === r.role_name).length;
                       return (
                         <tr key={r.id}>
@@ -3723,6 +4344,384 @@ export default function LabourPaymentManagement({ onNotify, onSave }) {
           </div>
         </div>
       )}
+
+      {/* ========================================================================= */}
+      {/* MODAL 5: PUNCH TEAM OVERVIEW, MODE CONFIG & MASTHRY MODAL                 */}
+      {/* ========================================================================= */}
+      {showPunchTeamModal && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          background: 'rgba(0, 0, 0, 0.6)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 1000,
+          backdropFilter: 'blur(3px)'
+        }}>
+          <div style={{
+            background: 'var(--bg-primary)',
+            color: 'var(--text-primary)',
+            borderRadius: '14px',
+            width: '92%',
+            maxWidth: '680px',
+            maxHeight: '90vh',
+            padding: '24px',
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+            border: '1px solid var(--border-color)',
+            display: 'flex',
+            flexDirection: 'column',
+            overflowY: 'auto'
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '12px', marginBottom: '16px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: '800' }}>🔨 Punch Team Management</h3>
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                  Switch Per-Punch vs Fixed Salary mode, designate Masthry (Leader), and inspect team payouts
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setShowPunchTeamModal(false)}
+                style={{ padding: '4px 10px' }}
+              >
+                ×
+              </button>
+            </div>
+
+            {/* Punch Team Payment Mode & Cycle Config Form */}
+            <form onSubmit={handleSavePunchTeamConfig} style={{ background: 'var(--bg-secondary)', padding: '14px', borderRadius: '10px', border: '1px solid var(--border-color)', marginBottom: '16px' }}>
+              <div className="form-grid-2col" style={{ gap: '10px', marginBottom: '10px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '700', marginBottom: '4px' }}>Team Pay Mode</label>
+                  <select
+                    className="input-field"
+                    value={punchTeamForm.team_mode}
+                    onChange={(e) => setPunchTeamForm(prev => ({ ...prev, team_mode: e.target.value }))}
+                  >
+                    <option value="per_punch">Per-Punch Production (Auto Pulled Punches × Rate)</option>
+                    <option value="fixed">Fixed Weekly Salary per Member (6-Day Week)</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '700', marginBottom: '4px' }}>Payout Day</label>
+                  <select
+                    className="input-field"
+                    value={punchTeamForm.weekly_payout_day}
+                    onChange={(e) => setPunchTeamForm(prev => ({ ...prev, weekly_payout_day: e.target.value }))}
+                  >
+                    <option value="Sunday">Every Sunday</option>
+                    <option value="Saturday">Every Saturday</option>
+                    <option value="Friday">Every Friday</option>
+                    <option value="Wednesday">Every Wednesday</option>
+                  </select>
+                </div>
+              </div>
+
+              {punchTeamForm.team_mode === 'per_punch' && (
+                <div className="form-grid-2col" style={{ gap: '10px', marginBottom: '10px' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '700', marginBottom: '4px' }}>Team Rate / Punch (₹)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      className="input-field"
+                      value={punchTeamForm.rate_per_punch}
+                      onChange={(e) => setPunchTeamForm(prev => ({ ...prev, rate_per_punch: e.target.value }))}
+                      placeholder="e.g. 12.50"
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '700', marginBottom: '4px' }}>Punch Mould Filter</label>
+                    <select
+                      className="input-field"
+                      value={punchTeamForm.punch_mould_id}
+                      onChange={(e) => setPunchTeamForm(prev => ({ ...prev, punch_mould_id: e.target.value }))}
+                    >
+                      <option value="ALL">All Block Moulds Combined</option>
+                      {moulds.map(m => (
+                        <option key={m.id} value={m.id}>{m.block_name} Only</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                  Cycle Total ({formatDisplayDate(punchTeamCycle?.start)} – {formatDisplayDate(punchTeamCycle?.end)}):{' '}
+                  <strong style={{ color: '#0369a1' }}>
+                    {punchTeamSummary.punchStats.totalPunches.toLocaleString('en-IN')} punches
+                  </strong>
+                  {' • '}
+                  <strong style={{ color: '#15803d' }}>
+                    Estimated Team Gross: ₹{punchTeamSummary.calculatedBaseWage.toLocaleString('en-IN')}
+                  </strong>
+                </div>
+                <button type="submit" className="btn btn-primary" style={{ padding: '6px 14px', fontSize: '0.8rem', fontWeight: '700' }}>
+                  Save Team Mode
+                </button>
+              </div>
+            </form>
+
+            {/* Punch Team Members & Masthry Selector */}
+            <div style={{ marginBottom: '14px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                <span style={{ fontSize: '0.82rem', fontWeight: '800', textTransform: 'uppercase', color: 'var(--text-secondary)' }}>
+                  Punch Team Members ({punchTeamSummary.members.length})
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ padding: '4px 10px', fontSize: '0.75rem', fontWeight: '700' }}
+                  onClick={() => {
+                    setShowPunchTeamModal(false);
+                    handleOpenWorkerModal();
+                    setWorkerForm(prev => ({ ...prev, role: 'Punching Team', is_punch_team: true }));
+                  }}
+                >
+                  + Add Team Member
+                </button>
+              </div>
+
+              {punchTeamSummary.members.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '20px', color: 'var(--text-muted)', fontSize: '0.84rem', background: 'var(--bg-secondary)', borderRadius: '8px' }}>
+                  No workers marked in Punch Team yet. Edit a worker and tick &quot;Belongs to Punch Team&quot;.
+                </div>
+              ) : (
+                <table className="table" style={{ width: '100%', fontSize: '0.82rem' }}>
+                  <thead>
+                    <tr>
+                      <th>Member Name</th>
+                      <th>Weekly Fixed</th>
+                      <th>Leader (Masthry)</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {punchTeamSummary.members.map(m => (
+                      <tr key={m.id}>
+                        <td style={{ fontWeight: '700' }}>
+                          {m.name} {m.is_masthry && <span style={{ color: '#4f46e5', fontSize: '0.74rem' }}>★ Masthry</span>}
+                          {m.phone && <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>{m.phone}</div>}
+                        </td>
+                        <td>₹{(parseFloat(m.base_salary) || 0).toLocaleString('en-IN')}/wk</td>
+                        <td>
+                          {m.is_masthry ? (
+                            <span style={{ padding: '2px 8px', borderRadius: '8px', background: '#4f46e5', color: '#fff', fontSize: '0.72rem', fontWeight: '700' }}>
+                              Current Masthry
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              onClick={() => handleAssignMasthry(m.id)}
+                              style={{ padding: '3px 8px', fontSize: '0.72rem' }}
+                            >
+                              Set as Masthry
+                            </button>
+                          )}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => { setShowPunchTeamModal(false); handleOpenWorkerModal(m); }}
+                            style={{ padding: '3px 8px', fontSize: '0.72rem' }}
+                          >
+                            Edit
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap', paddingTop: '12px', borderTop: '1px solid var(--border-color)' }}>
+              {punchTeamSummary.masthry && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      setAdvWorkerId(punchTeamSummary.masthry.id);
+                      setActiveSubTab('advance');
+                      setShowPunchTeamModal(false);
+                    }}
+                    style={{ fontWeight: '700' }}
+                  >
+                    Give Advance via Masthry ({punchTeamSummary.masthry.name})
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      setSelectedWorkerId(punchTeamSummary.masthry.id);
+                      setActiveSubTab('settle');
+                      setShowPunchTeamModal(false);
+                    }}
+                    style={{ fontWeight: '700' }}
+                  >
+                    Settle Punch Team Payout
+                  </button>
+                </>
+              )}
+              <button type="button" className="btn btn-secondary" onClick={() => setShowPunchTeamModal(false)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODAL 6: EMPLOYEE DETAIL MODAL (WHEN CLICKING AN EMPLOYEE CARD)           */}
+      {/* ========================================================================= */}
+      {inspectedWorker && (() => {
+        const cl = checkWorkerClearance(inspectedWorker, settlements);
+        const pendingKharcha = advances
+          .filter(a => a.worker_id === inspectedWorker.id && a.type === 'mid_cycle' && a.status === 'pending')
+          .reduce((s, a) => s + (parseFloat(a.amount) || 0), 0);
+        const advBal = parseFloat(inspectedWorker.advance_balance) || 0;
+        return (
+          <div style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: 'rgba(0, 0, 0, 0.6)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+            backdropFilter: 'blur(3px)'
+          }}>
+            <div style={{
+              background: 'var(--bg-primary)',
+              color: 'var(--text-primary)',
+              borderRadius: '14px',
+              width: '90%',
+              maxWidth: '500px',
+              padding: '24px',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+              border: '1px solid var(--border-color)'
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid var(--border-color)', paddingBottom: '12px', marginBottom: '14px' }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: '800' }}>{inspectedWorker.name}</h3>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                    {inspectedWorker.role} • {inspectedWorker.pay_frequency === 'weekly' ? `Weekly (${inspectedWorker.weekly_payout_day || 'Sunday'})` : `Monthly (${inspectedWorker.monthly_payout_date || 'End of Month'})`}
+                  </div>
+                </div>
+                <button type="button" className="btn btn-secondary" onClick={() => setInspectedWorker(null)} style={{ padding: '4px 10px' }}>×</button>
+              </div>
+
+              <div className="form-grid-2col" style={{ gap: '10px', marginBottom: '14px' }}>
+                <div style={{ background: 'var(--bg-secondary)', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                  <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: '600' }}>Agreed Base Wage</div>
+                  <div style={{ fontSize: '1.05rem', fontWeight: '800' }}>₹{(parseFloat(inspectedWorker.base_salary) || 0).toLocaleString('en-IN')}</div>
+                  {inspectedWorker.pay_type === 'fixed' && inspectedWorker.pay_frequency === 'weekly' && (
+                    <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                      ₹{((parseFloat(inspectedWorker.base_salary) || 0) / 6).toFixed(2)} / day (6-day wk)
+                    </div>
+                  )}
+                </div>
+                <div style={{ background: 'var(--bg-secondary)', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                  <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: '600' }}>Cycle Status</div>
+                  <div style={{ fontSize: '0.92rem', fontWeight: '800', color: cl.isCleared ? '#16a34a' : '#d97706' }}>
+                    {cl.isCleared ? '✅ Cycle Cleared' : `⚠️ Payment Due`}
+                  </div>
+                  <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                    {cl.isCleared ? `Paid ₹${cl.amountPaid}` : `${formatDisplayDate(cl.cycle?.start)} – ${formatDisplayDate(cl.cycle?.end)}`}
+                  </div>
+                </div>
+                <div style={{ background: 'var(--bg-secondary)', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                  <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: '600' }}>Advance Loan Balance</div>
+                  <div style={{ fontSize: '1.05rem', fontWeight: '800', color: advBal > 0 ? '#dc2626' : '#16a34a' }}>
+                    ₹{advBal.toLocaleString('en-IN')}
+                  </div>
+                </div>
+                <div style={{ background: 'var(--bg-secondary)', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                  <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', fontWeight: '600' }}>Pending Kharcha</div>
+                  <div style={{ fontSize: '1.05rem', fontWeight: '800', color: pendingKharcha > 0 ? '#d97706' : 'var(--text-primary)' }}>
+                    ₹{pendingKharcha.toLocaleString('en-IN')}
+                  </div>
+                </div>
+              </div>
+
+              {Array.isArray(inspectedWorker.conditional_payments) && inspectedWorker.conditional_payments.length > 0 && (
+                <div style={{ marginBottom: '14px', fontSize: '0.78rem', background: 'var(--bg-secondary)', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                  <div style={{ fontWeight: '700', marginBottom: '4px', color: '#7c3aed' }}>Default Maintenance / Conditionals:</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                    {inspectedWorker.conditional_payments.map(c => (
+                      <span key={c.id} style={{ padding: '2px 8px', borderRadius: '6px', background: 'var(--bg-primary)', border: '1px solid var(--border-color)' }}>
+                        {c.label}: ₹{c.amount}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'flex-end', borderTop: '1px solid var(--border-color)', paddingTop: '12px' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    const w = inspectedWorker;
+                    setInspectedWorker(null);
+                    setPassbookWorker(w);
+                  }}
+                >
+                  Khata / Passbook
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    const w = inspectedWorker;
+                    setInspectedWorker(null);
+                    handleOpenWorkerModal(w);
+                  }}
+                >
+                  Edit Profile
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => {
+                    const w = inspectedWorker;
+                    setInspectedWorker(null);
+                    setAdvWorkerId(w.id);
+                    setActiveSubTab('advance');
+                  }}
+                >
+                  Give Advance
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    const w = inspectedWorker;
+                    setInspectedWorker(null);
+                    setSelectedWorkerId(w.id);
+                    setActiveSubTab('settle');
+                  }}
+                >
+                  Settle Salary
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
     </div>
   );
